@@ -1,0 +1,12 @@
+fastapi==0.115.12
+uvicorn==0.34.2
+SQLAlchemy==2.0.40
+PyJWT==2.10.1
+
+openpyxl==3.1.5
+reportlab==4.4.0
+
+httpx==0.28.1
+
+playwright==1.57.0
+pytest==8.3.5

@@ -1,0 +1,240 @@
+"""Playwright verification with deployed static assets and disposable Shopora API data.
+
+Run in the backend image against the Compose frontend. API requests go to the real
+FastAPI application through TestClient. SMTP is captured locally and AI is in mock mode.
+"""
+import os
+from pathlib import Path
+import tempfile
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.environ.get('SHOPORA_TEST_FRONTEND', 'http://frontend')
+
+
+def test_storefront(api, otp, output):
+    customer = {'email': 'browser-shopper@example.invalid', 'password': 'ShoporaSyntheticBrowser12!'}
+    admin = {'email': 'browser-admin@example.invalid', 'password': 'ShoporaSyntheticAdmin12!'}
+    errors = []
+    failed_assets = []
+
+    def api_route(route):
+        request = route.request
+        response = api.request(request.method, request.url[len(BASE):],
+                               headers=request.headers, content=request.post_data_buffer)
+        route.fulfill(status=response.status_code, body=response.content,
+                      headers={name:value for name,value in response.headers.items()
+                               if name.lower() in ('content-type','content-disposition')})
+
+    def observe(page):
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.on('console', lambda message: errors.append(message.text)
+                if message.type == 'error' and 'Failed to load resource' not in message.text else None)
+        page.on('response', lambda response: failed_assets.append(f'{response.status}: {response.url}')
+                if response.status >= 400 and '/assets/' in response.url else None)
+        page.route(BASE+'/api/**', api_route)
+
+    def open_profile(page):
+        page.get_by_role('button', name='Profile', exact=True).click()
+
+    def fill_account(page, account):
+        page.locator('#email').fill(account['email'])
+        page.locator('#pass').fill(account['password'])
+
+    def no_overflow(page):
+        return page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,
+            args=['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server'])
+        page = browser.new_page(viewport={'width': 1440, 'height': 950}, accept_downloads=True)
+        observe(page)
+        page.goto(BASE, wait_until='domcontentloaded')
+        expect(page.get_by_role('heading', name='Find your next favourite.')).to_be_visible()
+        expect(page.locator('.categorytile')).to_have_count(15)
+        expect(page.locator('#products article')).to_have_count(20)
+        expect(page.locator('.hero img')).to_have_js_property('complete', True)
+        assert page.locator('.hero img').evaluate('img=>img.naturalWidth > 0 && img.currentSrc.endsWith("/hero.webp")')
+        first_page = page.locator('#products article img')
+        assert len(set(first_page.evaluate_all("images=>images.slice(0,13).map(img=>img.src)"))) == 13
+        first_page.first.scroll_into_view_if_needed()
+        expect(first_page.first).to_have_js_property('complete', True)
+        assert first_page.first.evaluate('img=>img.naturalWidth') == 320
+        page.evaluate('scrollTo(0,0)')
+        page.evaluate('document.fonts.ready')
+        metrics=page.evaluate("""() => ({
+          fcp: Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime || 0),
+          loadedAssetBytes: performance.getEntriesByType('resource')
+            .filter(entry=>entry.name.includes('/assets/')).reduce((sum,entry)=>sum+entry.encodedBodySize,0),
+          localFontLoaded: [...document.fonts].some(face=>face.family.includes('DM Sans')&&face.status==='loaded')
+        })""" )
+        assert metrics['localFontLoaded'], metrics
+        print('Desktop lab measurement:',metrics,flush=True)
+        page.screenshot(path=output/'storefront-desktop.png')
+        for width in (360,390,430,768,1024,1280,1440,1920):
+            page.set_viewport_size({'width':width,'height':900})
+            page.wait_for_function('document.documentElement.scrollWidth <= innerWidth + 1')
+        page.set_viewport_size({'width':390,'height':844})
+        page.screenshot(path=output/'storefront-mobile.png')
+        page.locator('#catbar').get_by_role('button',name='Books',exact=True).click()
+        expect(page.locator('#category')).to_have_value('Books')
+        expect(page.locator('#products .tag').first).to_have_text('Books')
+        page.set_viewport_size({'width':1440,'height':950})
+        page.locator('#sort').select_option('asc')
+        prices=page.locator('#products article h2').all_text_contents()
+        numeric=[int(''.join(c for c in price if c.isdecimal())) for price in prices]
+        assert numeric == sorted(numeric)
+        page.locator('#price').select_option('1000')
+        assert all(int(''.join(c for c in price if c.isdecimal()))<=1000
+                   for price in page.locator('#products article h2').all_text_contents())
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#category')).to_have_value('Books')
+        expect(page.locator('#sort')).to_have_value('asc')
+        expect(page.locator('#price')).to_have_value('1000')
+        page.get_by_role('button',name='Clear filters').click()
+        expect(page.locator('#category')).to_have_value('')
+        expect(page.locator('#price')).to_have_value('')
+        page.locator('#catbar').get_by_role('button',name='Books',exact=True).click()
+        expect(page.locator('#category')).to_have_value('Books')
+        page.locator('#products [data-compare]').nth(0).click()
+        page.locator('#products [data-compare]').nth(1).click()
+        page.get_by_role('button',name='Compare products',exact=True).click()
+        expect(page.get_by_role('dialog',name='Product comparison')).to_be_visible()
+        expect(page.locator('#compareBody thead th')).to_have_count(3)
+        page.keyboard.press('Escape')
+        page.locator('#compareClear').click()
+        search=page.locator('#globalSearch')
+        search.fill('AeroBook')
+        expect(page.get_by_role('option',name='AeroBook Laptop')).to_be_visible()
+        search.press('ArrowDown')
+        search.press('Enter')
+        expect(page.get_by_role('heading',name='AeroBook Laptop',exact=True)).to_be_visible()
+        assert 'product=1' in page.url
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('.detail-copy .price')).to_have_text('INR 45,999')
+        page.go_back()
+        expect(page.locator('#category')).to_have_value('Books')
+        page.go_forward()
+        expect(page.get_by_role('heading',name='AeroBook Laptop',exact=True)).to_be_visible()
+        page.goto(BASE+'/?product=2',wait_until='domcontentloaded')
+        expect(page.get_by_role('heading',name='SoundWave Headphones',exact=True)).to_be_visible()
+        expect(page.get_by_role('heading',name='Recently viewed',exact=True)).to_be_visible()
+        page.go_back()
+        expect(page.get_by_role('heading',name='AeroBook Laptop',exact=True)).to_be_visible()
+        page.locator('[data-angle="1"]').click()
+        expect(page.locator('#productZoom img')).to_have_attribute('src', '/assets/images/products/aerobook-angle.webp')
+        page.get_by_role('button',name='Enlarge product image').click()
+        expect(page.get_by_role('dialog')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('dialog')).not_to_be_visible()
+        page.screenshot(path=output/'product-desktop.png')
+        page.get_by_role('button', name='Dark theme').click()
+        expect(page.locator('html')).to_have_attribute('data-theme','dark')
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('html')).to_have_attribute('data-theme','dark')
+        page.get_by_role('button', name='Dark theme').click()
+        expect(page.locator('html')).to_have_attribute('data-theme','light')
+        open_profile(page)
+        fill_account(page, customer)
+        page.get_by_role('button',name='Create account',exact=True).click()
+        expect(page.locator('#code')).to_be_visible()
+        expect(page.locator('#resendOtp')).to_be_disabled()
+        page.locator('#code').fill(otp[customer['email']])
+        page.get_by_role('button',name='Verify email',exact=True).click()
+        expect(page.locator('#products article').first).to_be_visible()
+        search.fill('AeroBook')
+        page.get_by_role('button',name='Search',exact=True).click()
+        expect(page.locator('#products h3').first).to_have_text('AeroBook Laptop')
+        page.get_by_role('button',name='Save to wishlist').first.click()
+        expect(page.locator('#notice')).to_have_text('Wishlist updated')
+        page.get_by_role('button',name='Wishlist',exact=True).click()
+        expect(page.get_by_role('heading',name='Wishlist',exact=True)).to_be_visible()
+        page.get_by_role('button',name='Add to cart',exact=True).click()
+        expect(page.locator('#notice')).to_have_text('Cart updated')
+        page.get_by_role('button',name='Cart',exact=True).click()
+        expect(page.get_by_role('heading',name='Order summary')).to_be_visible()
+        page.get_by_role('button',name='Continue to checkout').click()
+        page.locator('#address').fill('42 Synthetic Test Avenue')
+        page.get_by_role('button',name='Review order').click()
+        expect(page.get_by_role('heading',name='Review your order')).to_be_visible()
+        page.get_by_role('button',name='Place simulated order').click()
+        expect(page.get_by_role('heading',name='Order placed')).to_be_visible()
+        page.get_by_role('button',name='View order history').click()
+        expect(page.get_by_role('heading',name='Order history')).to_be_visible()
+        page.get_by_role('button',name='AI assistant').click()
+        expect(page.get_by_role('heading',name='Shopora assistant')).to_be_visible()
+        page.get_by_role('button',name='Find laptops under',exact=False).click()
+        page.get_by_role('button',name='Send',exact=True).click()
+        expect(page.get_by_role('button',name='Copy response')).to_be_visible()
+        page.screenshot(path=output/'assistant-desktop.png')
+        page.get_by_role('button',name='Close assistant').click()
+        token=page.evaluate('sessionStorage.token')
+        assert api.get('/api/admin/overview',headers={'Authorization':'Bearer '+token}).status_code==403
+        open_profile(page)
+        page.get_by_role('button',name='Sign out',exact=True).click()
+        open_profile(page)
+        fill_account(page,admin)
+        page.get_by_role('button',name='Sign in',exact=True).click()
+        expect(page.get_by_role('heading',name='Administration')).to_be_visible()
+        expect(page.locator('#catbar')).not_to_be_visible()
+        page.get_by_role('button',name='Menu',exact=True).click()
+        expect(page.locator('#adminNavigation')).not_to_be_visible()
+        page.get_by_role('button',name='Menu',exact=True).click()
+        expect(page.locator('#adminNavigation')).to_be_visible()
+        page.screenshot(path=output/'admin-desktop.png')
+        page.get_by_role('button',name='Admin AI',exact=True).click()
+        expect(page.get_by_role('heading',name='Admin assistant')).to_be_visible()
+        page.locator('#question').fill('How many orders?')
+        page.get_by_role('button',name='Send',exact=True).click()
+        expect(page.get_by_role('button',name='Copy response')).to_be_visible()
+        page.get_by_role('button',name='Close assistant').click()
+        page.get_by_role('button',name='QA dashboard',exact=True).click()
+        expect(page.get_by_role('heading',name='Quality assurance')).to_be_visible()
+        expect(page.locator('.suite-grid section')).to_have_count(9)
+        page.get_by_role('button',name='Run smoke checks',exact=True).click()
+        page.wait_for_selector('.qa-report[open] tbody tr')
+        for label, extension, signature in (
+            ('JSON','json',b'{'), ('PDF','pdf',b'%PDF'),
+            ('Excel','xlsx',b'PK'), ('CSV','csv',None)
+        ):
+            with page.expect_download() as download:
+                page.get_by_role('button',name=label,exact=True).first.click()
+            report=download.value
+            assert report.suggested_filename.endswith('.'+extension)
+            data=Path(report.path()).read_bytes()
+            assert data and (signature is None or data.startswith(signature))
+        page.locator('#qaKeyword').fill('unlikely result match')
+        expect(page.get_by_text('No cases match the filters.')).to_be_visible()
+        page.locator('#qaKeyword').clear()
+        page.screenshot(path=output/'quality-lab-reports-desktop.png')
+        page.locator('#qaKeyword').blur()
+        page.evaluate('scrollTo(0,0)')
+        page.screenshot(path=output/'quality-lab-desktop.png')
+        page.set_viewport_size({'width':390,'height':844})
+        assert no_overflow(page)
+        page.screenshot(path=output/'quality-lab-mobile.png')
+        assert not errors, errors
+        assert not failed_assets, failed_assets
+        browser.close()
+    print('Storefront, search, filters, gallery, theme, OTP, cart, checkout, both assistants, admin, deep links, recently viewed, QA and all four report downloads passed.')
+    print('All eight viewport widths fit. No uncaught errors, unexpected console errors or failed asset responses.')
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='shopora-browser-db-') as directory:
+        os.environ.update(DATABASE_URL='sqlite:///'+str(Path(directory)/'shopora.db'), MOCK_MODE='true',
+                          EMAIL_VERIFICATION_REQUIRED='true', ADMIN_EMAIL='browser-admin@example.invalid',
+                          ADMIN_PASSWORD='ShoporaSyntheticAdmin12!', JWT_SECRET='shopora-synthetic-browser-key-12345678')
+        import main as application
+        otp={}
+        application.send_code=lambda email,code:otp.__setitem__(email,code)
+        output=Path('/tmp/shopora-ui-screenshots')
+        output.mkdir(exist_ok=True)
+        with TestClient(application.app) as api:
+            test_storefront(api,otp,output)
+        application.engine.dispose()
+
+
+if __name__ == '__main__':
+    main()

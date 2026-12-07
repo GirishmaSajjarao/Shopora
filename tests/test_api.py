@@ -1,0 +1,117 @@
+import os,sys,tempfile
+from pathlib import Path
+os.environ['DATABASE_URL']='sqlite:///'+str(Path(tempfile.mkdtemp())/'test.db')
+os.environ['MOCK_MODE']='true'
+os.environ['EMAIL_VERIFICATION_REQUIRED']='false'
+os.environ['ADMIN_PASSWORD']='ShoporaDemo123!'
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'backend'))
+from main import app
+from fastapi.testclient import TestClient
+c=TestClient(app)
+def test_workflow():
+    assert c.get('/api/health').status_code==200
+    p=c.get('/api/products?q=laptop').json()[0]
+    a={'email':'customer@example.test','password':'Customer123!'}
+    assert c.post('/api/register',json=a).status_code==200
+    def auth(a):return {'Authorization':'Bearer '+c.post('/api/login',json=a).json()['token']}
+    h=auth(a); admin=auth({'email':'admin@shopora.local','password':'ShoporaDemo123!'})
+    assert c.get('/api/admin/overview',headers=h).status_code==403
+    assert c.post('/api/chat/admin',headers=h,json={'question':'revenue'}).status_code==403
+    assert c.post('/api/cart',headers=h,json={'pid':p['id'],'qty':1}).status_code==200
+    assert c.post('/api/checkout',headers=h,json={'address':'Demo address','success':False}).status_code==402
+    assert c.post('/api/checkout',headers=h,json={'address':'Demo address'}).status_code==200
+    assert len(c.get('/api/orders',headers=h).json())==1
+    assert c.post('/api/chat/customer',headers=h,json={'question':'my order'}).json()['mode']=='mock'
+    assert c.post('/api/chat/admin',headers=admin,json={'question':'revenue'}).status_code==200
+    assert all(x['passed'] for x in c.post('/api/admin/qa',headers=admin).json()['checks'])
+    assert c.get('/api/admin/qa',headers=h).status_code==403
+
+def test_upgrade(monkeypatch):
+    import main
+    assert len(c.get('/api/products').json())==308
+    assert len({p['category'] for p in c.get('/api/products').json()})==15
+    monkeypatch.setattr(main,'EMAIL_REQUIRED',True)
+    sent=[]
+    monkeypatch.setattr(main,'send_code',lambda email,code:sent.append((email,code)))
+    a={'email':'verify@example.test','password':'Customer123!'}
+    assert c.post('/api/register',json=a).json()['verification_required']
+    assert c.post('/api/login',json=a).status_code==403
+    assert c.post('/api/verify-email',json={'email':a['email'],'code':'not-valid'}).status_code==400
+    assert c.post('/api/verify-email',json={'email':a['email'],'code':sent[0][1]}).status_code==200
+    assert c.post('/api/login',json=a).status_code==200
+    h={'Authorization':'Bearer '+c.post('/api/login',json={'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    c.post('/api/admin/qa',headers=h)
+    rid=c.get('/api/admin/qa',headers=h).json()[0]['id']
+    for fmt,magic in [('pdf',b'%PDF'),('xlsx',b'PK'),('csv',b'\xef\xbb\xbf')]:
+        url=f'/api/admin/qa/{rid}/export/{fmt}'
+        r=c.get(url,headers=h);assert r.status_code==200 and r.content.startswith(magic)
+        assert c.get(url).status_code==401
+
+def test_advanced_qa(monkeypatch):
+    import time, main
+    h={'Authorization':'Bearer '+c.post('/api/login',json={'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    assert c.get('/api/admin/qa/jobs/status').status_code==401
+    assert c.post('/api/admin/qa/jobs/llm',headers=h).status_code==409
+    def execute(suite):
+        r=c.post('/api/admin/qa/jobs/'+suite+('?limit=30' if suite=='llm' else ''),headers=h);assert r.status_code==200,r.text
+        for _ in range(300):
+            job=c.get('/api/admin/qa/jobs/status',headers=h).json()[0]
+            if job['status'] not in ('queued','running'):break
+            time.sleep(.02)
+        assert job['status']=='completed',job
+        return job
+    job=execute('api');assert job['completed']==25
+    data=__import__('json').loads(c.get('/api/admin/qa',headers=h).json()[0]['results'])
+    assert all(x['passed'] for x in data['checks']),data
+    for fmt in ('pdf','xlsx','csv'):
+        assert c.get(f"/api/admin/qa/{job['run_id']}/export/{fmt}",headers=h).status_code==200
+    monkeypatch.setattr(main,'MOCK',False)
+    monkeypatch.setattr(main,'generate',lambda prompt:'Unavailable.')
+    job=execute('llm');assert job['completed']==30
+    data=__import__('json').loads(c.get('/api/admin/qa',headers=h).json()[0]['results'])
+    assert sum(x['passed'] for x in data['checks'])==14
+    assert c.get(f"/api/admin/qa/{job['run_id']}/export/pdf",headers=h).status_code==200
+
+
+def test_v5_batch_provider_error(monkeypatch):
+    import main, time, json
+    from fastapi import HTTPException
+    monkeypatch.setattr(main,'MOCK',False)
+    def fail(prompt):raise HTTPException(429,'Gemini HTTP 429 RESOURCE_EXHAUSTED')
+    monkeypatch.setattr(main,'generate',fail)
+    h={'Authorization':'Bearer '+c.post('/api/login',json={'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    r=c.post('/api/admin/qa/jobs/llm?offset=12&limit=5',headers=h)
+    assert r.status_code==200 and r.json()['total']==5
+    for _ in range(300):
+        j=c.get('/api/admin/qa/jobs/status',headers=h).json()[0]
+        if j['status'] not in ('queued','running'):break
+        time.sleep(.02)
+    assert j['status']=='completed',j
+    data=json.loads(c.get('/api/admin/qa',headers=h).json()[0]['results'])
+    assert data['checks'][0]['name'].startswith('LLM-13')
+    assert data['checks'][0]['http_status']==429
+    assert [x['status'] for x in data['checks']]==['provider_error']+['skipped']*4
+    assert c.get('/api/admin/qa/999999999/export/csv',headers=h).status_code==404
+
+def test_v6_framework_jobs_wiring(monkeypatch):
+    # Test the application wiring only. Do not mistake a stub score for framework execution.
+    import main, quality_v3, json, time
+    h={'Authorization':'Bearer '+c.post('/api/login',json={'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    assert c.post('/api/admin/qa/jobs/deepeval').status_code==401
+    assert c.post('/api/admin/qa/jobs/ragas',headers=h).status_code==409
+    monkeypatch.setattr(main,'MOCK',False)
+    def stub(m,suite,scenario,identity):
+        assert scenario[3]==identity['role']
+        return {'name':scenario[0],'passed':True,'status':'passed','metric':scenario[4],'score':.9,'threshold':.7,'reason':'Test-only stub','actual':'stub','expected':scenario[2],'latency_ms':1}
+    monkeypatch.setattr(quality_v3,'run_case',stub)
+    for suite,count in [('deepeval',2),('ragas',2),('promptfoo',4)]:
+        r=c.post('/api/admin/qa/jobs/'+suite,headers=h);assert r.status_code==200,r.text
+        for _ in range(300):
+            j=c.get('/api/admin/qa/jobs/status',headers=h).json()[0]
+            if j['status'] not in ('queued','running'):break
+            time.sleep(.02)
+        assert j['status']=='completed' and j['completed']==count,j
+        d=json.loads(c.get('/api/admin/qa',headers=h).json()[0]['results']);assert len(d['checks'])==count and all(t['score']==.9 for t in d['checks'])
+        for fmt in ('csv','xlsx','pdf'):
+            r=c.get(f"/api/admin/qa/{j['run_id']}/export/{fmt}",headers=h);assert r.status_code==200
+            if fmt=='csv':assert 'Metric,Score,Threshold,Reason' in r.text

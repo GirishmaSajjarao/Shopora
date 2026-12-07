@@ -1,0 +1,19 @@
+# Changelog
+
+## Local upgrade checkpoint
+
+- Corrected Promptfoo working-directory paths and assertion failure classification.
+- Added a quota-free Promptfoo suite and JSON reporting.
+- Added bounded catalogue retrieval and clickable product references.
+- Tightened bearer authentication and configured-secret response handling.
+- Added an optional daily Gemini request budget.
+
+
+## Storefront redesign
+
+- Replaced category-based product photos with a persistent product-ID image manifest and local WebP photography.
+- Added keyboard search, comparison, galleries and a step-based simulated checkout.
+- Refreshed OTP, shopping assistant, admin overview and Quality Lab layouts and controls.
+- Added browser verification with disposable application data, viewport checks and captured screenshots.
+
+- Added shareable product and filtered catalogue URLs, browser history navigation, and browser-local recently viewed products.

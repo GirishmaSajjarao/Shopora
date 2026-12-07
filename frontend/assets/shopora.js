@@ -1,0 +1,579 @@
+const $=id=>document.getElementById(id), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let token=sessionStorage.token||'',role=sessionStorage.role||'',kind='customer';const base=location.port==='5173'?'http://localhost:8000':'';async function api(path,method='GET',body){let r=await fetch(base+'/api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:body===undefined?undefined:JSON.stringify(body)});let d=await r.json();if(r.status===401){sessionStorage.clear();token=role='';chrome()}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?d.detail.map(item=>item.msg).join(' '):'The request could not be completed.');return d}function act(fn){return async(...a)=>{try{$('notice').textContent='';await fn(...a)}catch(e){$('notice').textContent=e.message}}}function render(s){$('view').innerHTML=s;applyAdminNav()}function money(n){return 'INR '+Number(n).toLocaleString('en-IN')}const assetsReady = fetch('/assets/product_images.json').then(response => {
+    if (!response.ok) throw new Error('Image manifest unavailable');
+    return response.json();
+}).catch(() => ({products:{}, categories:{}}));
+let media = {products:{}, categories:{}};
+let catalogRequest, catalogCache, searchTimer, suggestionIndex = -1;
+const categoryNames = ['Electronics','Mobiles','Laptops','Fashion','Footwear','Home and Kitchen','Beauty','Sports','Books','Grocery','Furniture','Accessories','Toys and Games','Appliances','Office Supplies'];
+const cats = categoryNames;
+const placeholder = '/fallback.svg';
+const fold = value => String(value ?? '').toLocaleLowerCase();
+const imageMarkup = (path, alt, priority=false) => `<img src="${esc(path || placeholder)}" alt="${esc(alt || '')}" width="320" height="320" ${priority?'fetchpriority="high"':'loading="lazy"'} decoding="async" onerror="this.onerror=null;this.src='/fallback.svg'">`;
+function picture(product) {
+    const entry = media.products[product.id];
+    return imageMarkup(entry?.primary_image, entry?.image_alt || product.name);
+}
+function fetchCatalogue() {
+    if (catalogCache) return Promise.resolve(catalogCache);
+    if (!catalogRequest) catalogRequest = api('products').then(rows => catalogCache = rows).finally(() => catalogRequest = null);
+    return catalogRequest;
+}
+const matchesProduct = (p, term) => fold(`${p.name} ${p.description} ${p.category}`).includes(fold(term.trim()));
+function savedSearches() {
+    try { return JSON.parse(localStorage.getItem('shopora-searches') || '[]'); } catch { return []; }
+}
+function useSearch(term) {
+    term = term.trim();
+    if (term) localStorage.setItem('shopora-searches', JSON.stringify([term, ...savedSearches().filter(x => x !== term)].slice(0,5)));
+    closeSuggestions();
+    home(term);
+}
+function closeSuggestions() {
+    const menu = $('suggestions');
+    menu.hidden = true;
+    $('globalSearch').setAttribute('aria-expanded','false');
+    $('globalSearch').removeAttribute('aria-activedescendant');
+}
+function showSuggestions() {
+    const input = $('globalSearch'), menu = $('suggestions'), term = input.value.trim();
+    if (document.activeElement !== input || role === 'admin') return;
+    const rows = catalogue.filter(p => matchesProduct(p,term)).slice(0,5);
+    const departments = cats.filter(c => term && fold(c).includes(fold(term))).slice(0,3);
+    const options = term ? [
+        ...departments.map(c => [c, () => home('',c)]),
+        ...rows.map(p => [p.name, () => detail(p.id), p]),
+    ] : savedSearches().map(q => [q, () => useSearch(q)]);
+    menu.innerHTML = '';
+    suggestionIndex = -1;
+    for (const [label, select, product] of options) {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.id = 'suggestion-' + menu.children.length;
+        option.setAttribute('role','option');
+        option.setAttribute('aria-selected','false');
+        option.innerHTML = (product ? picture(product) : '') + `<span>${esc(label)}</span>`;
+        option.addEventListener('mousedown', event => event.preventDefault());
+        option.addEventListener('click', () => { closeSuggestions(); select(); });
+        menu.append(option);
+    }
+    if (!term && options.length) {
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'secondary';
+        clear.textContent = 'Clear recent searches';
+        clear.addEventListener('mousedown', event => event.preventDefault());
+        clear.addEventListener('click', () => {localStorage.removeItem('shopora-searches');input.focus();showSuggestions();});
+        menu.append(clear);
+    }
+    if (!options.length) menu.innerHTML = `<p>${term?'No matching suggestions':'Search products or departments'}</p>`;
+    menu.hidden = false;
+    input.setAttribute('aria-expanded','true');
+}
+function initializeSearch() {
+    const input = $('globalSearch');
+    input.addEventListener('focus',showSuggestions);
+    input.addEventListener('input',() => {clearTimeout(searchTimer);searchTimer=setTimeout(showSuggestions,130);});
+    input.addEventListener('blur',event => {if(!$('suggestions').contains(event.relatedTarget))setTimeout(closeSuggestions,100);});
+    input.addEventListener('keydown',event => {
+        if(event.key === 'Escape') {closeSuggestions(); return;}
+        const options = [...$('suggestions').querySelectorAll('[role="option"]')];
+        if (!options.length || $('suggestions').hidden) return;
+        if(event.key === 'Enter' && suggestionIndex >= 0) {event.preventDefault();options[suggestionIndex].click();return;}
+        if (!['ArrowDown','ArrowUp'].includes(event.key)) return;
+        event.preventDefault();
+        suggestionIndex = (suggestionIndex + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        options.forEach((option,index) => option.setAttribute('aria-selected',String(index === suggestionIndex)));
+        input.setAttribute('aria-activedescendant',options[suggestionIndex].id);
+    });
+}
+const prefersDark = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+    document.documentElement.dataset.theme = localStorage.getItem('shopora-theme') || (prefersDark.matches ? 'dark' : 'light');
+    const toggle = $('themeToggle');
+    if(toggle) toggle.setAttribute('aria-pressed',String(document.documentElement.dataset.theme === 'dark'));
+}
+function toggleTheme() {
+    localStorage.setItem('shopora-theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    applyTheme();
+}
+prefersDark.addEventListener('change', applyTheme);
+applyTheme();
+
+const icons={user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',cart:'<path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="21" r="1"/><circle cx="19" cy="21" r="1"/>',heart:'<path d="M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8-1c-4 4 0 9 8 15 8-6 12-11 8-15Z"/>'};const icon=(n)=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[n]}</svg>`;function requireLogin(fn){if(!token){auth();return}return fn()}let adminNavHidden=false;
+function applyAdminNav() {
+    const workspace=$('view').querySelector('.workspace');
+    const button=$('adminMenu');
+    if(workspace)workspace.classList.toggle('nav-collapsed',adminNavHidden);
+    if(button)button.setAttribute('aria-expanded',String(!adminNavHidden));
+}
+function toggleAdminNav(){adminNavHidden=!adminNavHidden;applyAdminNav();}
+function chrome(){document.body.classList.toggle('admin-mode',role==='admin'); $('tools').innerHTML=`${role==='admin'?'<button class="iconbtn admin-menu" id="adminMenu" type="button" aria-controls="adminNavigation" aria-expanded="true" onclick="toggleAdminNav()">Menu</button>':''}<button class="iconbtn" title="Wishlist" aria-label="Wishlist" onclick="requireLogin(showWish)">${icon('heart')}<span id="wishBadge" class="badge" hidden></span></button><button class="iconbtn" title="Cart" aria-label="Cart" onclick="requireLogin(showCart)">${icon('cart')}<span id="cartBadge" class="badge" hidden></span></button><button class="iconbtn theme-button" id="themeToggle" aria-label="Dark theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button><div class="profilewrap"><button class="iconbtn" title="${token?'Profile':'Sign in'}" aria-label="Profile" onclick="profileMenu()">${icon('user')}</button><div class="menu" id="profileMenu" hidden></div></div>`;$('catbar').innerHTML='<button onclick="home()">All departments</button>'+cats.map(c=>`<button onclick="home('', '${c}')">${c}</button>`).join('');applyTheme();updateBadges();applyAdminNav()}function profileMenu(){if(!token){auth();return}let m=$('profileMenu');m.hidden=!m.hidden;m.innerHTML=`<small>Signed in · ${esc(role)}</small><button onclick="profilePage()">My profile</button>${role==='admin'?'<button onclick="adminPage()">Management workspace</button>':'<button onclick="showOrders()">My orders</button>'}<button onclick="logout()">Sign out</button>`}const profilePage=act(async()=>{let u=await api('profile');render(`<div class="card"><h1>My profile</h1><p>${esc(u.email)}</p><p>${esc(u.role)}</p><button onclick="logout()">Sign out</button></div>`);chrome()});let catalogue=[],page=1;
+function writeCatalogueUrl(values, mode='replaceState') {
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries(values)) {
+        if (value) url.searchParams.set(key,value);
+        else url.searchParams.delete(key);
+    }
+    url.hash='';
+    if (url.href!==location.href) history[mode](null,'',url);
+}
+function restoreCatalogueUrl() {
+    const params=new URLSearchParams(location.search);
+    const product=Number(params.get('product'));
+    if (Number.isSafeInteger(product)&&product>0) return detail(product,false);
+    return home(params.get('q')||'',params.get('department')||'',params);
+}
+function returnToCatalogue() {
+    const params=new URLSearchParams(location.search);
+    return home(params.get('q')||'',params.get('department')||'',params,'pushState');
+}
+const home = act(async(q='',cat='',params=null,mode=params?'replaceState':'pushState') => {
+    chrome();
+    closeSuggestions();
+    page=Math.max(1,Number.parseInt(params?.get('page'),10)||1);
+    $('globalSearch').value=q;
+    if (!catalogCache) render('<div class="empty" role="status">Loading the catalogue…</div>');
+    [catalogue, media] = await Promise.all([fetchCatalogue(), assetsReady]);
+    const counts = catalogue.reduce((result,p) => result.set(p.category,(result.get(p.category)||0)+1),new Map());
+    const department = [...new Set([...cats, ...counts.keys()])];
+    render(`${!q&&!cat?`<section class="hero"><div class="hero-copy"><span class="eyebrow">The Shopora edit</span><h1>Find your next favourite.</h1><p>Explore everyday essentials, personal style and thoughtfully selected tech.</p><button onclick="document.getElementById('browse').scrollIntoView()">Explore the collection &#8594;</button></div><img width="960" height="640" src="/assets/hero.webp" srcset="/assets/hero-mobile.webp 640w, /assets/hero.webp 1280w" sizes="(max-width: 760px) 92vw, 50vw" fetchpriority="high" alt="Headphones and a laptop in a midnight-blue studio"></section>
+    <div class="sectionhead"><h2>Shop by department</h2><small>${counts.size} departments</small></div>
+    <div class="categorygrid">${department.map(c=>`<button class="categorytile" data-category="${esc(c)}">${imageMarkup(media.categories[c],'')}<strong>${esc(c)}</strong><small>${counts.get(c)||0} products</small></button>`).join('')}</div>`:`<nav class="crumb" aria-label="Breadcrumb"><button class="secondary" onclick="home()">Home</button> / ${esc(cat||'Search')}</nav>`}
+    <div id="browse" class="sectionhead"><h2>${esc(cat || (q ? 'Search results' : 'Discover the collection'))}</h2><small id="count" aria-live="polite"></small></div>
+    <div class="filters">
+        <label>Department<select id="category"><option value="">All categories</option>${department.map(c=>`<option ${c===cat?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
+        <label>Keywords<input id="filterSearch" placeholder="Filter products" value="${esc(q)}"></label>
+        <label>Maximum price<select id="price"><option value="">Any price</option><option value="1000">INR 1,000</option><option value="5000">INR 5,000</option><option value="50000">INR 50,000</option></select></label>
+        <label>Sort by<select id="sort"><option value="default">Catalogue order</option><option value="asc">Price: low to high</option><option value="desc">Price: high to low</option><option value="new">Newest</option></select></label>
+        <label class="check"><input type="checkbox" id="inStock"> In stock only</label>
+        <button class="secondary" id="clearFilters">Clear filters</button>
+    </div><div id="products" class="grid catalogue-grid"></div><nav id="pages" class="pagination" aria-label="Catalogue pages"></nav>`);
+    $('view').querySelectorAll('.categorytile').forEach(control=>control.addEventListener('click',()=>home('',control.dataset.category)));
+    if (params) {
+        $('price').value=['1000','5000','50000'].includes(params.get('price'))?params.get('price'):'';
+        $('sort').value=['asc','desc','new'].includes(params.get('sort'))?params.get('sort'):'default';
+        $('inStock').checked=params.get('stock')==='1';
+    }
+    const refresh = () => {page=1;loadProducts();};
+    for (const id of ['category','price','sort','inStock']) $(id).addEventListener('change',refresh);
+    $('filterSearch').addEventListener('input',refresh);
+    $('clearFilters').addEventListener('click',()=>{for(const id of ['category','price','filterSearch']) $(id).value='';$('sort').value='default';$('inStock').checked=false;refresh();});
+    loadProducts(mode);
+});
+const comparison = new Set();
+function updateComparison() {
+    const tray = $('compareTray');
+    tray.hidden = comparison.size === 0;
+    tray.querySelector('strong').textContent = comparison.size + (comparison.size===1?' product selected':' products selected');
+    $('view').querySelectorAll('[data-compare]').forEach(button => {
+        const selected = comparison.has(Number(button.dataset.compare));
+        button.setAttribute('aria-pressed', String(selected));
+        button.textContent = selected ? 'Remove from comparison' : 'Compare';
+    });
+}
+function toggleCompare(id) {
+    if(comparison.has(id)) comparison.delete(id);
+    else if(comparison.size < 3) comparison.add(id);
+    else { $('notice').textContent='Compare up to three products'; return; }
+    updateComparison();
+}
+function showComparison() {
+    const rows = catalogue.filter(p => comparison.has(p.id));
+    if (!rows.length) return;
+    $('compareBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th scope="col">Product</th>${rows.map(p=>`<th scope="col">${esc(p.name)}</th>`).join('')}</tr></thead><tbody>
+      <tr><th scope="row">Price</th>${rows.map(p=>`<td>${money(p.price)}</td>`).join('')}</tr>
+      <tr><th scope="row">Availability</th>${rows.map(p=>`<td>${p.stock?`${p.stock} in stock`:'Out of stock'}</td>`).join('')}</tr>
+      <tr><th scope="row">Details</th>${rows.map(p=>`<td>${esc(p.description||'?')}</td>`).join('')}</tr></tbody></table></div>`;
+    $('compareDialog').showModal();
+}
+function productCard(p) {
+    return `<article class="card product">
+        <a class="art" href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})" aria-label="View ${esc(p.name)}">${picture(p)}</a>
+        <button class="save" title="Save to wishlist" aria-label="Save to wishlist" onclick="requireLogin(()=>wish(${p.id},1))">&#9825;</button>
+        <span class="tag">${esc(p.category)}</span>
+        <h3><a href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})">${esc(p.name)}</a></h3>
+        <h2>${money(p.price)}</h2><p class="${p.stock?'ok':'bad'}">${p.stock?'In stock':'Out of stock'}</p>
+        <button class="add" ${p.stock?'':'disabled'} onclick="requireLogin(()=>add(${p.id},1))">Add to bag</button>
+        <button class="compare-toggle" type="button" data-compare="${p.id}" aria-pressed="false" onclick="toggleCompare(${p.id})">Compare</button>
+    </article>`;
+}
+function loadProducts(mode='replaceState') {
+    const keyword = $('filterSearch').value, department=$('category').value, ceiling=Number($('price').value), sort=$('sort').value;
+    const rows=catalogue.filter(p=>(!department||department===p.category)&&(!ceiling||p.price<=ceiling)&&(!$('inStock').checked||p.stock>0)&&matchesProduct(p,keyword));
+    if(sort==='asc') rows.sort((a,b)=>a.price-b.price);
+    if(sort==='desc') rows.sort((a,b)=>b.price-a.price);
+    if(sort==='new') rows.sort((a,b)=>b.id-a.id);
+    const maximum=Math.max(1,Math.ceil(rows.length/20));
+    page=Math.min(page,maximum);
+    writeCatalogueUrl({
+        product:null, q:keyword, department, price:ceiling || null,
+        sort:sort==='default'?null:sort, stock:$('inStock').checked?'1':null,
+        page:page>1?page:null
+    },mode);
+    $('count').textContent=rows.length+' products';
+    $('products').innerHTML=rows.slice((page-1)*20,page*20).map(productCard).join('')||'<div class="empty"><h3>No matching products</h3><p>Try another keyword or clear your filters.</p></div>';
+    updateComparison();
+    $('pages').innerHTML=maximum>1?`<button class="secondary" ${page===1?'disabled':''} onclick="page--;loadProducts()">Previous</button><span>Page ${page} / ${maximum}</span><button class="secondary" ${page===maximum?'disabled':''} onclick="page++;loadProducts()">Next</button>`:'';
+}
+function readViewedProducts() {
+    try {
+        const ids=JSON.parse(localStorage.getItem('shopora-viewed')||'[]');
+        return Array.isArray(ids)?ids.filter(Number.isSafeInteger).slice(0,8):[];
+    } catch { return []; }
+}
+let viewed=readViewedProducts();
+const detail = act(async (id, navigate=true) => {
+    [catalogue, media] = await Promise.all([fetchCatalogue(), assetsReady]);
+    const p=catalogue.find(item=>item.id===id);
+    if(!p) {
+        await returnToCatalogue();
+        $('notice').textContent='This product is unavailable.';
+        return;
+    }
+    if(navigate) writeCatalogueUrl({product:id},'pushState');
+    closeSuggestions();
+    const entry=media.products[id], gallery=[entry?.primary_image || placeholder,...(entry?.gallery_images || [])];
+    const recent=viewed.filter(value=>value!==id).map(value=>catalogue.find(item=>item.id===value)).filter(Boolean).slice(0,4);
+    viewed=[id,...viewed.filter(value=>value!==id)].slice(0,8);
+    try { localStorage.setItem('shopora-viewed',JSON.stringify(viewed)); } catch {}
+    render(`<nav class="crumb" aria-label="Breadcrumb"><button class="secondary" onclick="returnToCatalogue()">Back to shop</button> / ${esc(p.category)}</nav>
+    <div class="detail-grid"><div>
+        <button type="button" class="detail-art" id="productZoom" aria-label="Enlarge product image">${imageMarkup(gallery[0],entry?.image_alt || p.name,true)}</button>
+        ${gallery.length>1?`<div class="thumbs" aria-label="Product gallery">${gallery.map((src,index)=>`<button type="button" data-angle="${index}" aria-label="View image ${index+1}">${imageMarkup(src,'')}</button>`).join('')}</div>`:''}
+        <dialog id="imageDialog" aria-label="Enlarged product image"><form method="dialog"><button type="submit">Close image</button></form><div id="zoomImage"></div></dialog>
+    </div><div class="card detail-copy"><span class="tag">${esc(p.category)}</span><h1>${esc(p.name)}</h1><p>${esc(p.description)}</p>
+        <p class="price">${money(p.price)}</p><p class="${p.stock?'ok':'bad'}">${p.stock?p.stock+' in stock':'Out of stock'}</p>
+        <div class="detail-actions"><label>Quantity<input id="detailQty" type="number" min="1" max="${Math.max(1,Math.min(99,p.stock))}" value="1" ${p.stock?'':'disabled'}></label>
+        <button ${p.stock?'':'disabled'} onclick="requireLogin(()=>detailAdd(${p.id}))">Add to bag</button>
+        <button class="secondary" ${p.stock?'':'disabled'} onclick="requireLogin(()=>detailAdd(${p.id},true))">Buy now</button>
+        <button class="secondary" onclick="requireLogin(()=>wish(${p.id},1))">Save to wishlist</button></div>
+        <p><small>${entry?'Illustrative product photography':'Photography unavailable'}</small></p>
+    </div></div>
+    <div class="sectionhead"><h2>Explore this department</h2></div><div class="grid catalogue-grid">${catalogue.filter(item=>item.id!==id&&item.category===p.category).slice(0,4).map(productCard).join('')}</div>
+    ${recent.length?`<div class="sectionhead"><h2>Recently viewed</h2></div><div class="grid catalogue-grid">${recent.map(productCard).join('')}</div>`:''}`);
+    updateComparison();
+    let selected=0;
+    $('view').querySelectorAll('[data-angle]').forEach(button=>button.addEventListener('click',()=>{selected=Number(button.dataset.angle);$('productZoom').innerHTML=imageMarkup(gallery[selected],entry?.image_alt||p.name,true);}));
+    $('productZoom').addEventListener('click',()=>{$('zoomImage').innerHTML=imageMarkup(gallery[selected],entry?.image_alt||p.name,true);$('imageDialog').showModal();});
+    window.scrollTo(0,0);
+});
+const detailAdd=act(async(id,buy=false)=>{
+    if(!$('detailQty').reportValidity()) return;
+    await api('cart','POST',{pid:id,qty:Number($('detailQty').value)});
+    updateBadges();
+    if(buy) await showCart();
+    else $('notice').textContent='Cart updated';
+});
+let badgeRequest=0;
+async function updateBadges() {
+    const request=++badgeRequest;
+    if(!token||role==='admin') return;
+    try {
+        const [cart,wishlist]=await Promise.all([api('cart'),api('wishlist')]);
+        if(request!==badgeRequest||!token||role==='admin')return;
+        for (const [id,count] of [['cartBadge',cart.reduce((sum,item)=>sum+item.qty,0)],['wishBadge',wishlist.length]]) {
+            const badge=$(id);
+            if(badge){badge.textContent=count;badge.hidden=!count;}
+        }
+    } catch {}
+}
+const add=act(async(pid,qty)=>{
+    await api('cart','POST',{pid,qty});
+    $('notice').textContent='Cart updated';updateBadges();
+});
+const wish=act(async(pid,qty)=>{
+    await api('wishlist','POST',{pid,qty});
+    $('notice').textContent='Wishlist updated';updateBadges();
+});
+let otpTimer;
+function showOtp() {
+    $('otp').hidden=false;
+    $('code').focus();
+    const until=Date.now()+60000;
+    clearInterval(otpTimer);
+    function tick() {
+        const button=$('resendOtp');
+        if (!button) {clearInterval(otpTimer);return;}
+        const seconds=Math.max(0,Math.ceil((until-Date.now())/1000));
+        button.disabled=!!seconds;
+        button.textContent=seconds?'Resend in '+seconds+'s':'Resend verification code';
+        if(!seconds)clearInterval(otpTimer);
+    }
+    tick();otpTimer=setInterval(tick,1000);
+}
+const auth=()=>{
+    chrome();
+    render(`<div class="auth-layout"><div class="auth-intro"><h2>Your Shopora account</h2></div><div class="card authcard">
+      <h1>Sign in or create an account</h1>
+      <form id="accountForm" onsubmit="event.preventDefault();sign(false)">
+        <label for="email">Email address</label><input id="email" type="email" required autocomplete="email">
+        <label for="pass">Password</label><input id="pass" type="password" required minlength="8" autocomplete="current-password">
+        <label><input class="password-choice" type="checkbox" onchange="$('pass').type=this.checked?'text':'password'"> Show password</label>
+        <button type="submit">Sign in</button>
+        <button type="button" class="secondary" onclick="if($('accountForm').reportValidity())sign(true)">Create account</button>
+        <button type="button" class="secondary" id="resendOtp" onclick="resendCode()">Resend verification code</button>
+      </form>
+      <form id="otp" hidden onsubmit="event.preventDefault();verifyCode()">
+        <label for="code">6-digit email code</label><input id="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+        <button type="submit">Verify email</button>
+      </form></div></div>`);
+};
+const sign=act(async register=>{
+    const form=$('accountForm'), submit=form.querySelector('[type=submit]');
+    submit.disabled=true;
+    try {
+        const credentials={email:$('email').value,password:$('pass').value};
+        if(register) {
+            const result=await api('register','POST',credentials);
+            if(result.verification_required){showOtp();$('notice').textContent='Verification code sent. Check your inbox.';return;}
+        }
+        const data=await api('login','POST',credentials);
+        sessionStorage.token=token=data.token;sessionStorage.role=role=data.role;
+        chrome();role==='admin'?await adminPage():await home();
+    } finally {submit.disabled=false;}
+});
+const verifyCode=act(async()=>{
+    await api('verify-email','POST',{email:$('email').value,code:$('code').value});await sign(false);
+});
+const resendCode=act(async()=>{
+    if(!$('accountForm').reportValidity())return;
+    await api('resend-code','POST',{email:$('email').value,password:$('pass').value});
+    showOtp();$('notice').textContent='New verification code sent';
+});
+function logout(){comparison.clear();updateComparison();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chatSources=[];lastChatQuestion=lastChatAnswer='';$('chat').hidden=true;chrome();home();}
+let checkoutItems=[];
+const summaryRows = rows => rows.map(p=>`<p>${esc(p.name)} × ${p.qty} · ${money(p.price*p.qty)}</p>`).join('');
+const showCart=act(async()=>{
+    [checkoutItems, media]=await Promise.all([api('cart'),assetsReady]);
+    if(!checkoutItems.length){render('<h1>Your cart</h1><div class="empty"><h2>Your cart is empty</h2><button onclick="home()">Continue shopping</button></div>');return;}
+    const total=checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0);
+    render(`<h1>Your cart</h1><div class="bag-layout"><div>
+    ${checkoutItems.map(p=>`<div class="card bag-item">${picture(p)}<div><strong>${esc(p.name)}</strong><p>${money(p.price)} each</p>
+    <label>Quantity <input aria-label="Quantity for ${esc(p.name)}" type="number" min="0" max="${Math.min(99,p.stock)}" value="${p.qty}" onchange="changeBag(${p.id},this.value)"></label>
+    <button class="secondary" onclick="changeBag(${p.id},0)">Remove</button> <button class="secondary" onclick="saveForLater(${p.id})">Save for later</button></div></div>`).join('')}
+    </div><section class="card bag-summary"><h2>Order summary</h2><p>Subtotal <strong>${money(total)}</strong></p><p><small>Demo checkout. No real payment is collected.</small></p><button onclick="checkoutPage()">Continue to checkout</button></section></div>`);
+    updateBadges();
+});
+const changeBag=act(async(pid,qty)=>{await api('cart','POST',{pid,qty:Number(qty)});await showCart();});
+const saveForLater=act(async pid=>{await api('wishlist','POST',{pid,qty:1});await api('cart','POST',{pid,qty:0});await showCart();$('notice').textContent='Moved to your wishlist';});
+function checkoutPage(address=''){
+    render(`<h1>Checkout</h1><div class="bag-layout"><form class="card" id="deliveryForm" onsubmit="event.preventDefault();reviewCheckout()">
+    <h2>1. Delivery address</h2><label for="address">Address</label><p><textarea id="address" required minlength="5" maxlength="500" autocomplete="street-address" rows="4">${esc(address)}</textarea></p>
+    <p>2. Review and simulate payment</p><button type="submit">Review order</button></form><section class="card bag-summary"><h2>Your items</h2>${summaryRows(checkoutItems)}<strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></section></div>`);
+}
+let checkoutAddress='';
+function reviewCheckout(){
+    checkoutAddress=$('address').value;
+    render(`<div class="card"><h1>Review your order</h1><h2>Delivery address</h2><p>${esc(checkoutAddress)}</p>${summaryRows(checkoutItems)}
+    <p><strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></p>
+    <p>Demo payment. No card details are required.</p><button onclick="pay(true)">Place simulated order</button>
+    <button class="secondary" onclick="pay(false)">Simulate payment failure</button><button class="secondary" onclick="checkoutPage(checkoutAddress)">Edit address</button></div>`);
+}
+const pay=act(async success=>{
+    const result=await api('checkout','POST',{address:checkoutAddress,success});
+    catalogCache=null;updateBadges();
+    render(`<div class="card"><h1>Order placed</h1><p>Order #${result.id} · ${money(result.total)}</p><p>Payment was simulated.</p><button onclick="showOrders()">View order history</button> <button class="secondary" onclick="home()">Continue shopping</button></div>`);
+});
+const showWish=act(async()=>{
+    const rows=await api('wishlist');media=await assetsReady;
+    render(`<h1>Wishlist</h1>${rows.length?`<div class="grid catalogue-grid">${rows.map(p=>`<article class="card product"><a class="art" href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})">${picture(p)}</a><h3>${esc(p.name)}</h3><h2>${money(p.price)}</h2><p class="${p.stock?'ok':'bad'}">${p.stock?'In stock':'Out of stock'}</p><button class="add" ${p.stock?'':'disabled'} onclick="add(${p.id},1)">Add to cart</button><button class="secondary" onclick="removeWish(${p.id})">Remove</button></article>`).join('')}</div>`:'<div class="empty"><h2>No saved products yet</h2><button onclick="home()">Explore Shopora</button></div>'}`);
+    updateBadges();
+});
+const removeWish=act(async id=>{await api('wishlist','POST',{pid:id,qty:0});await showWish();});
+const showOrders=act(async()=>{
+    const orders=await api('orders');
+    render('<h1>Order history</h1>'+(orders.map(o=>`<div class="card bag-item"><div><strong>#${o.id}</strong></div><div><strong>${esc(o.status)}</strong><p>${money(o.total)} · ${esc(o.created)}</p></div></div>`).join('')||'<div class="empty">You have no orders yet.</div>'));
+});
+const adminPage=act(async()=>{
+    const data=await api('admin/overview');
+    const grouped=Object.entries(data.orders.reduce((counts,order)=>{
+        counts[order.status]=(counts[order.status]||0)+1;
+        return counts;
+    },Object.create(null))).sort((a,b)=>b[1]-a[1]);
+    const lowStock=data.products.filter(product=>product.stock<5);
+    const categories=[...new Set(data.products.map(product=>product.category))].sort();
+    render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Shopora admin</h2>
+        <a href="#admin-overview">Overview</a><a href="#admin-inventory">Inventory</a><a href="#admin-orders">Orders</a>
+        <button onclick="openAssistant('admin')">Admin AI</button><button onclick="qaPage()">QA dashboard</button>
+        <button onclick="providerStatus()">Provider usage</button><button onclick="logout()">Sign out</button>
+    </aside><div><section id="admin-overview"><h1>Administration</h1>
+        <div class="grid admin-stats">
+            <div class="card">Recorded sales<h2>${money(data.revenue)}</h2></div>
+            <div class="card">Orders<h2>${data.orders.length}</h2></div>
+            <div class="card">Customers<h2>${data.customers}</h2></div>
+            <div class="card">Low-stock products<h2>${lowStock.length}</h2></div>
+        </div><div class="card order-chart"><h2>Orders by status</h2>
+            ${grouped.map(([name,count])=>`<div><span>${esc(name)}</span><meter aria-label="${esc(name)}" min="0" max="${data.orders.length}" value="${count}"></meter><strong>${count}</strong></div>`).join('')||'<p>No orders recorded.</p>'}
+        </div><section class="card" id="providerstatus" hidden></section>
+    </section><section id="admin-inventory"><h2>Inventory</h2><div class="card">
+        <input id="pid" type="number" aria-label="Product ID" placeholder="ID (blank for new)">
+        <input id="pn" aria-label="Name" placeholder="Name"><input id="pc" aria-label="Category" placeholder="Category">
+        <input id="pp" type="number" aria-label="Price" placeholder="Price"><input id="ps" type="number" aria-label="Stock" placeholder="Stock">
+        <input id="pd" aria-label="Description" placeholder="Description"><button onclick="saveProduct()">Save product</button>
+    </div><div class="card"><label>Department <select id="adminCategory"><option value="">All departments</option>
+        ${categories.map(category=>`<option>${esc(category)}</option>`).join('')}</select></label>
+        <label><input id="lowStock" type="checkbox"> Low stock only</label>
+        <div class="tablewrap"><table><thead><tr><th>Product</th><th>Department</th><th>Price</th><th>Stock</th></tr></thead><tbody id="inventoryRows"></tbody></table></div>
+    </div></section><section id="admin-orders"><h2>Orders</h2>
+        ${data.orders.map(order=>`<div class="card">#${order.id} ? ${money(order.total)} ? ${esc(order.status)}
+          <select aria-label="Update order ${order.id}" onchange="setStatus(${order.id},this.value)"><option disabled selected>Update status</option>
+          ${['Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded'].map(status=>`<option>${status}</option>`).join('')}</select></div>`).join('')||'<p>No orders recorded.</p>'}
+    </section></div></div>`);
+    const filterInventory=()=>{
+        const category=$('adminCategory').value;
+        const low=$('lowStock').checked;
+        $('inventoryRows').innerHTML=data.products.filter(product=>(!category||product.category===category)&&(!low||product.stock<5))
+            .map(product=>`<tr><td>#${product.id} ${esc(product.name)}</td><td>${esc(product.category)}</td><td>${money(product.price)}</td><td>${product.stock}</td></tr>`)
+            .join('')||'<tr><td colspan="4">No products match these filters.</td></tr>';
+    };
+    $('adminCategory').addEventListener('change',filterInventory);
+    $('lowStock').addEventListener('change',filterInventory);
+    filterInventory();
+});
+const providerStatus=act(async()=>{
+    const data=await api('admin/llm-usage');
+    const section=$('providerstatus');
+    if(!section)return;
+    section.hidden=false;
+    section.innerHTML=`<h2>Provider usage</h2><p>${data.requests} requests ? ${data.tokens} tokens ? ${data.errors} errors since backend startup</p><button onclick="llmCheck()">Check Gemini</button>`;
+    section.scrollIntoView({block:'nearest'});
+});
+const saveProduct=act(async()=>{let id=$('pid').value;await api('admin/products'+(id?'/'+id:''),id?'PUT':'POST',{name:$('pn').value,category:$('pc').value,price:Number($('pp').value),stock:Number($('ps').value),description:$('pd').value});catalogCache=null;await adminPage()});const setStatus=act(async(id,status)=>{await api('admin/orders/'+id,'PUT',{status});await adminPage()});const llmCheck=act(async()=>{$('notice').textContent=JSON.stringify(await api('admin/llm-check','POST'))});const qaSuites=[
+    ['smoke','Smoke tests','Checks catalogue integrity and customer/admin access.','Run smoke checks','smoke'],
+    ['api','API regression','25 HTTP checks for shopping and access control.','Run 25 API regression tests','regression'],
+    ['llm','Live Gemini assertions','Batch checks for pricing, stock and refusals. Uses Gemini quota.','Run live AI batch','heuristic'],
+    ['promptfoo-offline','Promptfoo offline','Six real CLI checks using synthetic answers without Gemini requests.','Promptfoo (6 offline checks)','promptfoo'],
+    ['promptfoo','Promptfoo live','Four deterministic checks over live Gemini responses.','Promptfoo (4 live cases)','promptfoo'],
+    ['deepeval','DeepEval','Answer relevancy and faithfulness with a live Gemini judge.','Run DeepEval','deepeval'],
+    ['ragas','Ragas','Faithfulness against the context supplied to Gemini.','Run Ragas','ragas'],
+    ['browser','Playwright','Browser checks for shopping, account flows and admin access.','Run 12 Playwright browser tests','playwright'],
+    ['pytest','Pytest','Isolated backend tests using a disposable database.','Run offline Pytest integration tests','pytest']
+];
+function resultStatus(test) {
+    return test.status || (String(test.actual||'').startsWith('Provider error:')?'provider_error':test.passed?'passed':'failed');
+}
+const statusText=value=>String(value).replaceAll('_',' ');
+function reportRows(record,keyword,status,sort) {
+    let checks=record.data.checks.filter(test=>(!status||resultStatus(test)===status)&&fold([test.name,test.actual,test.expected,test.metric,test.reason].join(' ')).includes(fold(keyword)));
+    if(sort==='latency')checks=[...checks].sort((a,b)=>(b.latency_ms||0)-(a.latency_ms||0));
+    if(sort==='score')checks=[...checks].sort((a,b)=>(b.score??-1)-(a.score??-1));
+    return checks.map(test=>`<tr><td>${esc(test.name)}</td><td>${esc(test.metric||'—')}${test.score!=null?`<br><small>${esc(test.score)} / threshold ${esc(test.threshold??'—')}</small>`:''}</td>
+    <td><span class="qa-status ${test.passed?'ok':'bad'}">${esc(statusText(resultStatus(test)))}</span></td>
+    <td>${test.latency_ms??'—'}</td><td><details><summary>View details</summary><p><b>Expected</b><br>${esc(test.expected||'—')}</p><p><b>Actual</b><br>${esc(test.actual||'—')}</p>${test.reason?`<p><b>Reason</b><br>${esc(test.reason)}</p>`:''}
+    <button class="secondary copy-actual" type="button" data-actual="${esc(test.actual||'')}">Copy response</button></details></td></tr>`).join('');
+}
+let qaReportPage=0;
+function changeReportPage(delta){qaReportPage+=delta;qaPage().then(()=>$('evaluation-history')?.scrollIntoView());}
+async function openQaReport(id,page){
+    if(qaReportPage!==page){qaReportPage=page;await qaPage();}
+    const report=$('report-'+id);
+    if(report){report.open=true;report.scrollIntoView();}
+}
+const qaPage=act(async()=>{
+    const [history,provider]=await Promise.all([api('admin/qa'),api('admin/llm-usage')]);
+    const records=history.map(run=>({run,data:JSON.parse(run.results)}));
+    const checks=records.flatMap(record=>record.data.checks);
+    const counts=checks.reduce((totals,test)=>{const status=resultStatus(test);totals[status]=(totals[status]||0)+1;return totals;},Object.create(null));
+    const withLatency=checks.filter(test=>Number.isFinite(test.latency_ms));
+    const average=withLatency.length?Math.round(withLatency.reduce((sum,test)=>sum+test.latency_ms,0)/withLatency.length):0;
+    const percent=(passed,total)=>total?Math.round(100*passed/total)+'%':'—';
+    const pageCount=Math.max(1,Math.ceil(records.length/10));
+    qaReportPage=Math.min(pageCount-1,Math.max(0,qaReportPage));
+    const activeResults=records.slice(qaReportPage*10,qaReportPage*10+10);
+    render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Quality Lab</h2><button onclick="adminPage()">Overview</button><button onclick="qaPage()">Test history</button><a href="#evaluation-history">Reports</a><button onclick="llmCheck()">Provider check</button><button onclick="logout()">Sign out</button></aside>
+    <div class="qa-content"><header class="qa-header"><div><h1>Quality assurance</h1><p>Evaluation results, execution history and Gemini provider usage.</p></div></header>
+    <div class="grid qa-summary">
+    <div class="card">Executions<h2>${records.length}</h2><small>${checks.length} recorded cases</small></div>
+    <div class="card">Pass rate<h2>${percent(counts.passed||0,checks.length)}</h2><small>${counts.failed||0} failures · ${counts.skipped||0} skipped</small></div>
+    <div class="card">Average case latency<h2>${withLatency.length?average+' ms':'—'}</h2></div>
+    <div class="card">Gemini requests<h2>${provider.requests}</h2><small>${provider.tokens} tokens since startup</small></div>
+    </div>
+    <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
+    <h2>Evaluation suites</h2><div class="suite-grid">
+    ${qaSuites.map(([key,name,description,label,match])=>{
+        const found=records.find(record=>record.data.suite?record.data.suite===key:fold(record.data.type).includes(match));
+        const cases=found?.data.checks||[];
+        return `<section class="card"><h3>${esc(name)}</h3><p>${esc(description)}</p>
+        ${found?`<small>Latest ${esc(found.run.created)} · ${percent(cases.filter(t=>t.passed).length,cases.length)} passed</small>`:'<small>No recorded execution</small>'}
+        ${key==='llm'?'<div class="qa-batch"><label>Batch size <select id="llmLimit"><option>5</option><option>10</option><option>15</option><option>30</option></select></label><label>Start at <input id="llmStart" type="number" min="1" max="30" value="1"></label></div>':''}
+        <div class="suite-actions"><button ${key==='smoke'?'id="run" onclick="runQA()"':`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
+    }).join('')}</div>
+    <div class="sectionhead"><h2>Execution progress</h2><button class="secondary" onclick="refreshJobs()">Refresh progress</button></div><div class="card" id="jobstatus" aria-live="polite"></div>
+    <h2>Recent pass rates</h2><div class="card order-chart">${records.slice(0,8).map(({run,data})=>{const total=data.checks.length,passed=data.checks.filter(t=>t.passed).length;return `<div><span>#${run.id} · ${esc(data.type)}</span><meter aria-label="Run ${run.id} pass rate" min="0" max="${total||1}" value="${passed}"></meter><strong>${percent(passed,total)}</strong></div>`;}).join('')||'<p>No completed evaluations.</p>'}</div>
+    <h2 id="evaluation-history">Evaluation history</h2><div class="qa-result-tools"><label>Search results <input id="qaKeyword" type="search"></label><label>Outcome <select id="qaStatus"><option value="">All results</option>${['passed','failed','provider_error','execution_error','skipped','cancelled'].map(x=>`<option value="${x}">${esc(statusText(x))}</option>`).join('')}</select></label><label>Sort <select id="qaSort"><option value="">Test order</option><option value="latency">Longest latency</option><option value="score">Highest score</option></select></label></div>
+    ${pageCount>1?`<nav class="pagination" aria-label="Report pages"><button class="secondary" onclick="changeReportPage(-1)" ${qaReportPage===0?'disabled':''}>Previous reports</button><span>Page ${qaReportPage+1} / ${pageCount}</span><button class="secondary" onclick="changeReportPage(1)" ${qaReportPage===pageCount-1?'disabled':''}>Next reports</button></nav>`:''}
+    ${activeResults.map(({run,data},index)=>`<details class="card qa-report" id="report-${run.id}" ${index===0?'open':''}><summary><strong>Run #${run.id} · ${esc(data.type)}</strong> <small>${esc(run.created)}</small></summary>
+    <div class="suite-actions">${['csv','pdf','xlsx','json'].map(format=>`<button class="secondary" onclick="downloadReport(${run.id},'${format}')">${format==='xlsx'?'Excel':format.toUpperCase()}</button>`).join('')}</div>
+    <div class="tablewrap"><table><thead><tr><th>Test case</th><th>Metric</th><th>Outcome</th><th>Latency (ms)</th><th>Evaluation</th></tr></thead><tbody id="qaRows-${run.id}"></tbody></table></div></details>`).join('')||'<div class="empty">No evaluation reports yet.</div>'}</div></div>`);
+    function refreshRows(){
+        for(const record of activeResults){
+            $('qaRows-'+record.run.id).innerHTML=reportRows(record,$('qaKeyword').value,$('qaStatus').value,$('qaSort').value)||'<tr><td colspan="5">No cases match the filters.</td></tr>';
+        }
+    }
+    for(const id of ['qaKeyword','qaStatus','qaSort']) $(id).addEventListener('input',refreshRows);
+    $('view').addEventListener('click',copyQaResult);
+    refreshRows();
+    await refreshJobs();
+});
+function copyQaResult(event){
+    const copy=event.target.closest('.copy-actual');
+    if(copy)navigator.clipboard.writeText(copy.dataset.actual).then(()=>$('notice').textContent='Response copied',()=>$('notice').textContent='Copy unavailable');
+}
+let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?' · report #'+j.run_id:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live Gemini requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live Gemini requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
+let pendingChat=false,lastChatQuestion='',chatSources=[],lastChatAnswer='';
+const chatOpen=act(async k=>{
+    kind=k;
+    const history=await api('chat/'+k);
+    const panel=$('chat');
+    panel.hidden=false;
+    panel.setAttribute('aria-label',k==='admin'?'Administrator assistant':'Shopping assistant');
+    panel.innerHTML=`<div class="chat-head"><h2>${k==='admin'?'Admin assistant':'Shopora assistant'}</h2><button type="button" aria-label="Toggle assistant size" onclick="$('chat').classList.toggle('chat-expanded')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M5 13v6h6M19 5l-6 6m-2 2-6 6"/></svg></button><button type="button" aria-label="Close assistant" onclick="$('chat').hidden=true">&#215;</button></div>
+    <div id="chatlog" role="log" aria-live="polite">${history.length?history.map(message=>`<p><b>You</b><br>${esc(message.question)}</p><p><b>Assistant</b><br>${safeAssistantMarkup(message.answer)}</p>`).join(''):`<h3>How can I help?</h3><p>${k==='admin'?'Ask about stock, orders or QA activity.':'Ask for recommendations based on the Shopora catalogue.'}</p>${k==='customer'?'<div class="chat-prompts"></div>':''}`}
+    <div id="chatSources" class="chat-sources"></div><div id="chatActions" class="chat-actions"></div>
+    <small id="chatStatus" role="status"></small></div>
+    <form class="chat-form" onsubmit="event.preventDefault();sendChat()"><input id="question" aria-label="Message" placeholder="Ask a question" maxlength="2000" required><button id="sendQuestion" type="submit">Send</button></form>`;
+    const prompts=panel.querySelector('.chat-prompts');
+    if(prompts) for(const prompt of chatPrompts){
+        const button=document.createElement('button');
+        button.type='button';button.className='secondary';button.textContent=prompt;
+        button.addEventListener('click',()=>{$('question').value=prompt;$('question').focus();});
+        prompts.append(button);
+    }
+    if(history.length) lastChatAnswer=history[history.length-1].answer;
+    renderChatActions();
+    $('chatlog').scrollTop=$('chatlog').scrollHeight;
+    $('question').focus();
+});
+function safeAssistantMarkup(value) {
+    return esc(value)
+        .replace(/`([^`\n]+)`/g,'<code>$1</code>')
+        .replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+}
+function openAssistant(k){if(kind!==k){chatSources=[];lastChatQuestion=lastChatAnswer='';}return chatOpen(k);}
+function renderChatActions() {
+    const sources=$('chatSources'),actions=$('chatActions');
+    if(!sources||!actions)return;
+    sources.innerHTML=chatSources.map(p=>`<div class="card chat-product"><button class="secondary" onclick="detail(${Number(p.id)});$('chat').hidden=true">${esc(p.name)}</button><strong>${money(p.price)}</strong><small>${p.stock?'In stock':'Out of stock'}</small><button ${p.stock?'':'disabled'} onclick="add(${Number(p.id)},1)">Add to cart</button></div>`).join('');
+    actions.innerHTML=(lastChatAnswer?'<button type="button" class="secondary" onclick="copyChat()">Copy response</button>':'')+(lastChatQuestion?'<button type="button" class="secondary" onclick="retryChat()">Retry last question</button>':'');
+}
+function copyChat(){navigator.clipboard.writeText(lastChatAnswer).then(()=>$('chatStatus').textContent='Response copied',()=>$('chatStatus').textContent='Copy unavailable');}
+function retryChat(){if(lastChatQuestion&&!pendingChat){$('question').value=lastChatQuestion;sendChat();}}
+async function sendChat() {
+    const input=$('question'), text=input.value.trim(), currentKind=kind;
+    if(pendingChat||!text)return;
+    pendingChat=true;lastChatQuestion=text;
+    $('sendQuestion').disabled=true;
+    $('chatStatus').textContent='Assistant is preparing a response…';
+    try{
+        const result=await api('chat/'+currentKind,'POST',{question:text});
+        chatSources=result.products||[];lastChatAnswer=result.answer;
+        if(!$('chat').hidden&&kind===currentKind)await chatOpen(currentKind);
+    }catch(error){
+        $('chatStatus').textContent=error.message;renderChatActions();
+    }finally{
+        pendingChat=false;
+        if($('sendQuestion'))$('sendQuestion').disabled=false;
+    }
+}
+(async()=>{initializeSearch();$('compareClear').addEventListener('click',()=>{comparison.clear();updateComparison();});chrome();if(token){try{let u=await api('profile');role=u.role;sessionStorage.role=role;chrome()}catch(e){sessionStorage.clear();token=role='';chrome()}}if(role==='admin')await adminPage();else await restoreCatalogueUrl()})();
+window.addEventListener('popstate',()=>{if(role!=='admin')restoreCatalogueUrl();});
