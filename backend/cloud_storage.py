@@ -17,10 +17,13 @@ def validate_database_url(url, ephemeral, *, temporary_root=Path('/tmp'), persis
     error = (f'DATABASE_URL must point to a writable SQLite file under {root}. '
              'For Render Free, set ALLOW_EPHEMERAL_DB=1 and DATABASE_URL=sqlite:////tmp/shopora.db.')
     prefix = 'sqlite:///'
-    if not url.startswith('sqlite:////') or any(marker in url for marker in ('?', '#', '\x00')):
+    if not url.startswith(prefix) or any(marker in url for marker in ('?', '#', '\x00')):
         raise RuntimeError(error)
     try:
-        path = Path(url.removeprefix(prefix)).resolve()
+        path = Path(url.removeprefix(prefix))
+        if not path.is_absolute():
+            raise RuntimeError(error)
+        path = path.resolve()
         if path == root or not path.is_relative_to(root) or not root.is_dir():
             raise RuntimeError(error)
         if ephemeral:

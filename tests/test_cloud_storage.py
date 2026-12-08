@@ -18,7 +18,7 @@ class CloudStorageTests(unittest.TestCase):
         self.persistent.mkdir()
 
     def validate(self, path, ephemeral):
-        url = 'sqlite:///' + path.as_posix().removeprefix(path.drive)
+        url = 'sqlite:///' + path.as_posix()
         return validate_database_url(url, ephemeral, temporary_root=self.temporary,
                                      persistent_root=self.persistent)
 
