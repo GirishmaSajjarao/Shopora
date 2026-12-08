@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from fastapi import Depends, HTTPException
 from fastapi.testclient import TestClient
-import jwt
 from evaluation_v6 import SUITES, scenarios as framework_cases, run_case, promptfoo, PromptfooError
 
 
@@ -106,7 +105,7 @@ def install(m):
                     for role, (email, _) in identities.items():
                         r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1) RETURNING id',e=email,p=hashed_passwords[role],r=role)
                         uid=r.scalar_one(); ids.append(uid)
-                        headers[role]={'Authorization':'Bearer '+jwt.encode({'sub':str(uid),'exp':datetime.now(timezone.utc)+timedelta(hours=2)},m.SECRET,algorithm='HS256')}
+                        headers[role]={'Authorization':'Bearer '+m.session_token(uid, timedelta(hours=2))}
             if suite == 'promptfoo-offline':
                 for name, answer, expected, rule, expected_grade in scenarios:
                     check_cancellation()

@@ -89,6 +89,11 @@ engine = create_engine(
         'connect_args': {'connect_timeout': 10, 'prepare_threshold': None}}
        if POSTGRES else {'connect_args': {'check_same_thread': False, 'timeout': 15}})
 )
+session_audience = None
+if POSTGRES:
+    database_identity = f'{engine.url.host}:{engine.url.port or 5432}/{engine.url.database}'
+    session_audience = 'shopora-postgres-' + hashlib.sha256(database_identity.encode()).hexdigest()
+
 app = FastAPI(title='Shopora API')
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=['GET','POST','PUT'], allow_headers=['Authorization','Content-Type'])
@@ -263,6 +268,13 @@ def count_login_attempt(key):
         login_windows[key] = expires, count + 1
 
 
+def session_token(user_id, lifetime):
+    claims = {'sub': str(user_id), 'exp': datetime.now(timezone.utc) + lifetime}
+    if session_audience:
+        claims['aud'] = session_audience
+    return jwt.encode(claims, SECRET, algorithm='HS256')
+
+
 @app.post('/api/login')
 def login(a:Credentials, request: Request):
     email = a.email.strip().lower()
@@ -277,13 +289,16 @@ def login(a:Credentials, request: Request):
     if not u['verified']:raise HTTPException(403,'Verify your email before signing in')
     with login_lock:
         login_windows.pop((request.client.host if request.client else '', email), None)
-    return {'token':jwt.encode({'sub':str(u['id']),'exp':datetime.now(timezone.utc)+timedelta(hours=8)},SECRET,algorithm='HS256'),'role':u['role']}
+    return {'token':session_token(u['id'], timedelta(hours=8)),'role':u['role']}
 def user(authorization:str=Header(default='')):
     try:
         scheme, token = authorization.split(' ', 1)
         if scheme.casefold() != 'bearer':
             raise ValueError('Invalid authentication scheme')
-        uid=int(jwt.decode(token,SECRET,algorithms=['HS256'],options={'require': ['sub','exp']})['sub'])
+        required_claims = ['sub', 'exp', 'aud'] if session_audience else ['sub', 'exp']
+        claims = jwt.decode(token, SECRET, algorithms=['HS256'], audience=session_audience,
+                            options={'require': required_claims})
+        uid = int(claims['sub'])
         with db() as c: u=rows(c,'SELECT id,email,role FROM users WHERE id=:i AND verified=1',i=uid)
         if u:return u[0]
     except (jwt.PyJWTError,ValueError,KeyError):pass

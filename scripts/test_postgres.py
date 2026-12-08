@@ -13,6 +13,7 @@ ADMIN = {'email': 'admin@example.invalid', 'password': 'synthetic-admin-qa'}
 def check(phase):
     sys.path.insert(0, str(ROOT / 'backend'))
     import main
+    import jwt
     from fastapi.testclient import TestClient
 
     assert main.POSTGRES
@@ -34,6 +35,10 @@ def check(phase):
         assert len({product['category'] for product in catalogue}) == 15
         assert call('GET', '/ready')['status'] == 'ready'
         admin = auth(ADMIN)
+        claims = jwt.decode(admin['Authorization'].split(' ', 1)[1], options={'verify_signature': False})
+        claims.pop('aud')
+        pre_migration = jwt.encode(claims, main.SECRET, algorithm='HS256')
+        call('GET', '/admin/qa', headers={'Authorization': 'Bearer ' + pre_migration}, status=401)
 
         if phase == 'seed':
             assert call('POST', '/register', json=CUSTOMER)['verification_required']
