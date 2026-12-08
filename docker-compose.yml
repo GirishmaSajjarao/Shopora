@@ -1,7 +1,7 @@
 services:
   backend:
     build: ./backend
-    env_file: .env
+    env_file: ${SHOPORA_ENV_FILE:-.env}
     environment:
       DATABASE_URL: sqlite:////data/shopora.db
     volumes:

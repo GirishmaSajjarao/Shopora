@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / 'frontend'
 
 
-def audit(catalogue):
+def audit(catalogue, report_path=None):
     manifest = json.loads((FRONTEND / 'assets/product_images.json').read_text(encoding='utf-8'))
     records = manifest['products']
     images = {}
@@ -97,7 +97,8 @@ def audit(catalogue):
     lines += [f'- {rows[0]["category"]} · {rows[0]["illustration_family"]}: {len(rows)} assignments' for rows in duplicates]
     lines += ['', 'All assets are original generated Shopora illustrations. See [image sources](IMAGE_SOURCES.md).','']
     lines += [f'- Missing: {name}' for name in missing] + [f'- {problem}' for problem in problems] + [f'- Repeated department: {key}' for key in repeats]
-    (ROOT / 'docs' / 'IMAGE_AUDIT_REPORT.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    if report_path is not None:
+        report_path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print('\n'.join(lines[:14]))
     return bool(missing or problems or repeats)
 
@@ -111,4 +112,4 @@ if __name__ == '__main__':
             catalogue = json.load(response)
     else:
         catalogue = json.loads(Path(args.catalogue).read_text(encoding='utf-8-sig'))
-    raise SystemExit(audit(catalogue))
+    raise SystemExit(audit(catalogue, ROOT / 'docs' / 'IMAGE_AUDIT_REPORT.md'))

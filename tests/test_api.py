@@ -115,3 +115,11 @@ def test_v6_framework_jobs_wiring(monkeypatch):
         for fmt in ('csv','xlsx','pdf'):
             r=c.get(f"/api/admin/qa/{j['run_id']}/export/{fmt}",headers=h);assert r.status_code==200
             if fmt=='csv':assert 'Metric,Score,Threshold,Reason' in r.text
+
+
+def test_catalogue_image_assets():
+    from scripts.audit_product_images import audit
+
+    response = c.get('/api/products')
+    assert response.status_code == 200
+    assert not audit(response.json())

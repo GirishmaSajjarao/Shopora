@@ -3,9 +3,14 @@
 Run in the backend image against the Compose frontend. API requests go to the real
 FastAPI application through TestClient. SMTP is captured locally and AI is in mock mode.
 """
+import argparse
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import tempfile
+from threading import Thread
 
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
@@ -13,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE = os.environ.get('SHOPORA_TEST_FRONTEND', 'http://frontend')
 
 
-def test_storefront(api, otp, output):
+def verify_storefront(api, otp, output, base):
     customer = {'email': 'browser-shopper@example.invalid', 'password': 'ShoporaSyntheticBrowser12!'}
     admin = {'email': 'browser-admin@example.invalid', 'password': 'ShoporaSyntheticAdmin12!'}
     errors = []
@@ -21,7 +26,7 @@ def test_storefront(api, otp, output):
 
     def api_route(route):
         request = route.request
-        response = api.request(request.method, request.url[len(BASE):],
+        response = api.request(request.method, request.url[len(base):],
                                headers=request.headers, content=request.post_data_buffer)
         route.fulfill(status=response.status_code, body=response.content,
                       headers={name:value for name,value in response.headers.items()
@@ -33,7 +38,7 @@ def test_storefront(api, otp, output):
                 if message.type == 'error' and 'Failed to load resource' not in message.text else None)
         page.on('response', lambda response: failed_assets.append(f'{response.status}: {response.url}')
                 if response.status >= 400 and '/assets/' in response.url else None)
-        page.route(BASE+'/api/**', api_route)
+        page.route(base+'/api/**', api_route)
 
     def open_profile(page):
         page.get_by_role('button', name='Profile', exact=True).click()
@@ -50,7 +55,7 @@ def test_storefront(api, otp, output):
             args=['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server'])
         page = browser.new_page(viewport={'width': 1440, 'height': 950}, accept_downloads=True)
         observe(page)
-        page.goto(BASE, wait_until='domcontentloaded')
+        page.goto(base, wait_until='domcontentloaded')
         expect(page.get_by_role('heading', name='Find your next favourite.')).to_be_visible()
         expect(page.locator('.categorytile')).to_have_count(15)
         expect(page.locator('#products article')).to_have_count(20)
@@ -117,7 +122,7 @@ def test_storefront(api, otp, output):
         expect(page.locator('#category')).to_have_value('Books')
         page.go_forward()
         expect(page.get_by_role('heading',name='AeroBook Laptop',exact=True)).to_be_visible()
-        page.goto(BASE+'/?product=2',wait_until='domcontentloaded')
+        page.goto(base+'/?product=2',wait_until='domcontentloaded')
         expect(page.get_by_role('heading',name='SoundWave Headphones',exact=True)).to_be_visible()
         expect(page.get_by_role('heading',name='Recently viewed',exact=True)).to_be_visible()
         page.go_back()
@@ -221,7 +226,31 @@ def test_storefront(api, otp, output):
     print('All eight viewport widths fit. No uncaught errors, unexpected console errors or failed asset responses.')
 
 
+class StaticHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+@contextmanager
+def storefront_url(static_dir):
+    if static_dir is None:
+        yield BASE
+        return
+    handler = partial(StaticHandler, directory=static_dir)
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f'http://127.0.0.1:{server.server_port}'
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--static-dir', type=Path, help='Serve local frontend assets on loopback')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='shopora-browser-db-') as directory:
         os.environ.update(DATABASE_URL='sqlite:///'+str(Path(directory)/'shopora.db'), MOCK_MODE='true',
                           EMAIL_VERIFICATION_REQUIRED='true', ADMIN_EMAIL='browser-admin@example.invalid',
@@ -231,8 +260,8 @@ def main():
         application.send_code=lambda email,code:otp.__setitem__(email,code)
         output=Path('/tmp/shopora-ui-screenshots')
         output.mkdir(exist_ok=True)
-        with TestClient(application.app) as api:
-            test_storefront(api,otp,output)
+        with storefront_url(args.static_dir) as base, TestClient(application.app) as api:
+            verify_storefront(api,otp,output,base)
         application.engine.dispose()
 
 

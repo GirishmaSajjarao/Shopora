@@ -1,14 +1,44 @@
 name: Offline tests
 on: [push, pull_request]
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      SHOPORA_ENV_FILE: .env.example
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
-      - run: cp .env.example .env && docker compose -p shopora build
-      - run: docker run --rm --network none shopora-backend python -m pytest -q -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function /app/offline_tests/test_promptfoo.py /app/offline_tests/test_retrieval.py /app/offline_tests/regression_suite.py
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Check source and dependency versions
+        run: |
+          python -m compileall -q backend scripts tests
+          python -m pip check
+          node --check frontend/assets/shopora.js
+      - name: Run Python and catalogue asset tests
+        run: python -m pytest -q tests
+      - name: Validate Compose and build images
+        run: |
+          docker compose -p shopora-ci config --quiet
+          docker compose -p shopora-ci build
+      - name: Run isolated backend and Promptfoo tests
+        run: |
+          docker run --rm --network none shopora-ci-backend sh -ec '
+            promptfoo --version
+            python -m pytest -q -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function \
+              /app/offline_tests/test_promptfoo.py /app/offline_tests/test_retrieval.py \
+              /app/offline_tests/regression_suite.py'
+      - name: Run offline Playwright storefront checks
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            -e PYTHONPATH=/app shopora-ci-backend \
+            python /workspace/scripts/test_storefront.py --static-dir /workspace/frontend
