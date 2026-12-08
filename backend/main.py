@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from email.message import EmailMessage
-DB=os.getenv('DATABASE_URL','sqlite:///./shopora.db'); engine=create_engine(DB,connect_args={'check_same_thread':False}); SECRET=os.getenv('JWT_SECRET','local-demo-only-change-this-at-least-32-bytes'); MOCK=os.getenv('MOCK_MODE','true').lower()=='true'
+DB=os.getenv('DATABASE_URL','sqlite:///./shopora.db'); engine=create_engine(DB,connect_args={'check_same_thread':False,'timeout':15}); SECRET=os.getenv('JWT_SECRET','local-demo-only-change-this-at-least-32-bytes'); MOCK=os.getenv('MOCK_MODE','true').lower()=='true'
 app = FastAPI(title='Shopora API')
 origins = [origin.strip() for origin in os.getenv('CORS_ORIGINS', 'http://localhost:8080,http://localhost:5173').split(',') if origin.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,
@@ -34,6 +34,10 @@ def run(c,sql,**p): return c.execute(text(sql),p)
 def password(p,s=None):
     s=s or secrets.token_hex(16); return s+':'+hashlib.pbkdf2_hmac('sha256',p.encode(),bytes.fromhex(s),300000).hex()
 def init():
+    # QA writes progress while the API polls it. WAL lets readers see the last
+    # committed snapshot even when a write transaction is in progress.
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as connection:
+        connection.exec_driver_sql('PRAGMA journal_mode=WAL').scalar_one()
     with db() as c:
         for q in ['CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,password TEXT,role TEXT)','CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY,name TEXT,category TEXT,price INTEGER,stock INTEGER,description TEXT)','CREATE TABLE IF NOT EXISTS cart(uid INTEGER,pid INTEGER,qty INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS wishlist(uid INTEGER,pid INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,uid INTEGER,total INTEGER,status TEXT,items TEXT,address TEXT,reference TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP)','CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,uid INTEGER,kind TEXT,question TEXT,answer TEXT,mode TEXT)','CREATE TABLE IF NOT EXISTS qa(id INTEGER PRIMARY KEY,created TEXT DEFAULT CURRENT_TIMESTAMP,results TEXT)']: run(c,q)
         run(c,'INSERT OR IGNORE INTO users(email,password,role) VALUES(:e,:p,\'admin\')',e=os.getenv('ADMIN_EMAIL','admin@shopora.local'),p=password(os.getenv('ADMIN_PASSWORD','ShoporaDemo123!')))

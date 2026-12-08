@@ -92,11 +92,13 @@ def install(m):
             snapshot('running')
             headers={ 'none':{} }; identities={}
             if suite != 'promptfoo-offline':
+                for role in ('customer','admin'):
+                    email=f'qa-{uuid.uuid4().hex}@example.invalid'
+                    identities[role]=(email,uuid.uuid4().hex)
+                hashed_passwords = {role: m.password(pwd) for role, (_, pwd) in identities.items()}
                 with m.db() as c:
-                    for role in ('customer','admin'):
-                        email=f'qa-{uuid.uuid4().hex}@example.invalid'
-                        pwd=uuid.uuid4().hex; identities[role]=(email,pwd)
-                        r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1)',e=email,p=m.password(pwd),r=role)
+                    for role, (email, _) in identities.items():
+                        r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1)',e=email,p=hashed_passwords[role],r=role)
                         uid=r.lastrowid; ids.append(uid)
                         headers[role]={'Authorization':'Bearer '+jwt.encode({'sub':str(uid),'exp':datetime.now(timezone.utc)+timedelta(hours=2)},m.SECRET,algorithm='HS256')}
             if suite == 'promptfoo-offline':
