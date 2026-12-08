@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 import jwt
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -36,7 +37,7 @@ def validate_cloud_settings():
     if POSTGRES:
         try:
             url = make_url(DB).set(drivername='postgresql+psycopg')
-        except (ValueError, TypeError):
+        except (ArgumentError, ValueError, TypeError):
             raise RuntimeError('Invalid PostgreSQL DATABASE_URL') from None
         if CLOUD and (EPHEMERAL_DB or url.query.get('sslmode') not in ('require', 'verify-ca', 'verify-full')
                       or not all((url.host, url.database, url.username, url.password))):
