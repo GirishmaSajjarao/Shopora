@@ -11,7 +11,7 @@ COPY --from=promptfoo /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN rm -f /usr/local/bin/promptfoo && node -e 'const fs=require("fs"),p="/usr/local/lib/node_modules/promptfoo/",b=require(p+"package.json").bin;fs.symlinkSync(p+(typeof b==="string"?b:b.promptfoo),"/usr/local/bin/promptfoo")'
 RUN pip install --no-cache-dir -r requirements.txt -r requirements-eval.txt && useradd -m shopora && mkdir /data && chown shopora /data
 ENV DEEPEVAL_TELEMETRY_OPT_OUT=YES RAGAS_DO_NOT_TRACK=true PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1
-COPY backend/retrieval.py backend/main.py backend/gemini_v5.py backend/quality_v3.py backend/browser_v4.py backend/pytest_v4.py backend/evaluation_v6.py .
+COPY backend/cloud_storage.py backend/retrieval.py backend/main.py backend/gemini_v5.py backend/quality_v3.py backend/browser_v4.py backend/pytest_v4.py backend/evaluation_v6.py .
 COPY backend/offline_tests ./offline_tests
 USER shopora
 CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
@@ -20,7 +20,7 @@ FROM python:3.12-slim-bookworm AS lite
 WORKDIR /app
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && useradd -m shopora
-COPY backend/retrieval.py backend/main.py backend/gemini_v5.py backend/quality_v3.py backend/browser_v4.py backend/pytest_v4.py backend/evaluation_v6.py ./
+COPY backend/cloud_storage.py backend/retrieval.py backend/main.py backend/gemini_v5.py backend/quality_v3.py backend/browser_v4.py backend/pytest_v4.py backend/evaluation_v6.py ./
 ENV SHOPORA_LIMITED_EVAL=1
 USER shopora
 CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]

@@ -7,17 +7,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 import jwt
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
+from cloud_storage import ephemeral_enabled, validate_database_url
+
 DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
 SECRET = os.getenv('JWT_SECRET', 'local-demo-only-change-this-at-least-32-bytes')
 MOCK = os.getenv('MOCK_MODE', 'true').lower() == 'true'
 CLOUD = os.getenv('SHOPORA_CLOUD') == '1'
-EPHEMERAL_DB = os.getenv('ALLOW_EPHEMERAL_DB') == '1'
+EPHEMERAL_DB = ephemeral_enabled(os.getenv('ALLOW_EPHEMERAL_DB')) if CLOUD else False
 LIMITED_EVAL = os.getenv('SHOPORA_LIMITED_EVAL') == '1'
 EMAIL_PROVIDER = os.getenv('EMAIL_PROVIDER', 'smtp').strip().lower()
 EMAIL_API_KEYS = {'resend': 'RESEND_API_KEY', 'brevo': 'BREVO_API_KEY'}
@@ -29,12 +30,8 @@ origins = [origin.strip() for origin in os.getenv(
 
 def validate_cloud_settings():
     if not CLOUD:
-        return
-    data_dir = Path(DB.removeprefix('sqlite:///')).parent
-    storage_root = Path('/tmp' if EPHEMERAL_DB else '/data').resolve()
-    if (not DB.startswith('sqlite:////') or not data_dir.resolve().is_relative_to(storage_root)
-            or not data_dir.is_dir() or not os.access(data_dir, os.W_OK)):
-        raise RuntimeError(f'DATABASE_URL must point to a writable SQLite file under {storage_root}')
+        return DB
+    database_url = validate_database_url(DB, EPHEMERAL_DB)
     if len(os.getenv('JWT_SECRET', '')) < 32 or SECRET == 'local-demo-only-change-this-at-least-32-bytes':
         raise RuntimeError('JWT_SECRET must contain at least 32 characters')
     admin_password = os.getenv('ADMIN_PASSWORD', '')
@@ -63,10 +60,10 @@ def validate_cloud_settings():
         raw_budget = os.getenv('GEMINI_DAILY_REQUEST_BUDGET', '')
         if not re.fullmatch(r'[1-9][0-9]{0,8}', raw_budget):
             raise RuntimeError('Set a positive GEMINI_DAILY_REQUEST_BUDGET for cloud use')
+    return database_url
 
 
-validate_cloud_settings()
-engine = create_engine(DB, connect_args={'check_same_thread':False,'timeout':15})
+engine = create_engine(validate_cloud_settings(), connect_args={'check_same_thread':False,'timeout':15})
 app = FastAPI(title='Shopora API')
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=['GET','POST','PUT'], allow_headers=['Authorization','Content-Type'])

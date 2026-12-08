@@ -82,7 +82,9 @@ def verify_suite(suite, token):
 def main():
     limited = os.getenv('SHOPORA_LIMITED_EVAL') == '1'
     with TemporaryDirectory(prefix='shopora-cloud-smoke-', dir='/tmp' if limited else '/data') as folder:
-        env = dict(os.environ, PORT=PORT, ALLOW_EPHEMERAL_DB='1' if limited else '0', DATABASE_URL='sqlite:///'+str(Path(folder)/'test.db'),
+        database = Path(folder, 'shopora', 'test.db') if limited else Path(folder, 'test.db')
+        env = dict(os.environ, PORT=PORT, ALLOW_EPHEMERAL_DB='true' if limited else '0',
+                   DATABASE_URL='sqlite:///'+str(database),
                    MOCK_MODE='true', EMAIL_VERIFICATION_REQUIRED='true',
                    ADMIN_EMAIL=ADMIN['email'], ADMIN_PASSWORD=ADMIN['password'],
                    JWT_SECRET=secrets.token_urlsafe(32),
@@ -96,6 +98,7 @@ def main():
             assert request('/api/health') == {
                 'status': 'ok', 'mock_mode': True, 'ephemeral_database': limited}
             assert request('/api/ready') == {'status': 'ready'}
+            assert database.is_file()
             assert b'Shopora' in request('/')
             assert request('/assets/deployment.json')['mode']=='local'
             assert request('/assets/hero.webp').startswith(b'RIFF')

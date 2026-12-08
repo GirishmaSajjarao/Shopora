@@ -1,5 +1,11 @@
 # Changelog
 
+## Render Free startup
+
+- Accept explicit boolean values for the cloud database mode and reject ambiguous values.
+- Normalize database paths, create missing parents under the temporary root, and validate both cloud storage modes in regression tests.
+- Document the existing Render service settings and HTTPS OTP requirements.
+
 ## Local upgrade checkpoint
 
 - Corrected Promptfoo working-directory paths and assertion failure classification.
