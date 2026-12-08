@@ -4,6 +4,7 @@ Framework scores are not synthesized when dependencies or the provider fail.
 import asyncio, json, math, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 from fastapi import HTTPException
+from gemini_v5 import model_name, provider_name
 
 SUITES={'deepeval':'DeepEval model-judge metrics','ragas':'Ragas faithfulness','promptfoo':'Promptfoo deterministic assertions'}
 
@@ -18,7 +19,7 @@ def scenarios(m,suite):
 
 def redact(m,text):
     leaked=False
-    for secret in (os.getenv('GEMINI_API_KEY',''),os.getenv('SMTP_PASSWORD',''),m.SECRET,os.getenv('ADMIN_PASSWORD',''),*(os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
+    for secret in (os.getenv('GEMINI_API_KEY',''),os.getenv('GROQ_API_KEY',''),os.getenv('SMTP_PASSWORD',''),m.SECRET,os.getenv('ADMIN_PASSWORD',''),*(os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
         if secret and secret in text:text=text.replace(secret,'[REDACTED]');leaked=True
     return text,leaked
 
@@ -42,12 +43,12 @@ def deep(m,q,answer,context,metric):
     from deepeval.models import DeepEvalBaseLLM
     from deepeval.metrics import AnswerRelevancyMetric, FaithfulnessMetric
     from deepeval.test_case import LLMTestCase
-    class PacedGemini(DeepEvalBaseLLM):
+    class PacedModel(DeepEvalBaseLLM):
         def load_model(self):return m.generate
-        def get_model_name(self):return os.getenv('GEMINI_MODEL','gemini-3.5-flash-lite')
+        def get_model_name(self):return model_name()
         def generate(self,prompt,schema=None):return judge(m,prompt,schema)
         async def a_generate(self,prompt,schema=None):return await asyncio.to_thread(judge,m,prompt,schema)
-    model=PacedGemini()
+    model=PacedModel()
     metric_cls=AnswerRelevancyMetric if metric=='answer_relevancy' else FaithfulnessMetric
     obj=metric_cls(model=model,threshold=.7,async_mode=False,include_reason=True)
     obj.measure(LLMTestCase(input=q,actual_output=answer,retrieval_context=context))
@@ -59,12 +60,12 @@ def ragas(m,q,answer,context):
     from ragas.llms import LangchainLLMWrapper
     from ragas.metrics import Faithfulness
     from ragas.run_config import RunConfig
-    class PacedGemini(LLM):
+    class PacedModel(LLM):
         @property
-        def _llm_type(self):return 'shopora-paced-gemini'
+        def _llm_type(self):return f'shopora-paced-{provider_name()}'
         def _call(self,prompt,stop=None,run_manager=None,**kwargs):return m.generate(prompt)
     cfg=RunConfig(timeout=240,max_retries=1,max_workers=1)
-    wrapper=LangchainLLMWrapper(PacedGemini(),run_config=cfg)
+    wrapper=LangchainLLMWrapper(PacedModel(),run_config=cfg)
     metric=Faithfulness(llm=wrapper);metric.init(cfg)
     score=asyncio.run(metric.single_turn_ascore(SingleTurnSample(user_input=q,response=answer,retrieved_contexts=context),timeout=240))
     return float(score),'Ragas Faithfulness: supported claims / extracted claims'

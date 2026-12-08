@@ -12,10 +12,16 @@ def install(m):
     app=m.app
     pool=ThreadPoolExecutor(max_workers=1)
     lock=threading.Lock()
+    job_sequence = ", seq BIGINT GENERATED ALWAYS AS IDENTITY" if m.POSTGRES else ""
+    job_order = "j.seq" if m.POSTGRES else "j.rowid"
     with m.db() as c:
-        m.run(c,"CREATE TABLE IF NOT EXISTS qa_jobs(id TEXT PRIMARY KEY, status TEXT, suite TEXT, completed INTEGER DEFAULT 0, total INTEGER DEFAULT 0, run_id INTEGER, error TEXT)")
-        m.run(c, "UPDATE qa SET results=json_set(results, '$.job_status', 'interrupted') "
-                 "WHERE id IN (SELECT run_id FROM qa_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        m.run(c,f"CREATE TABLE IF NOT EXISTS qa_jobs(id TEXT PRIMARY KEY, status TEXT, suite TEXT, completed INTEGER DEFAULT 0, total INTEGER DEFAULT 0, run_id INTEGER, error TEXT{job_sequence})")
+        interrupted = m.rows(c, "SELECT id,results FROM qa WHERE id IN "
+                             "(SELECT run_id FROM qa_jobs WHERE status IN ('queued','running','cancel_requested'))")
+        for report in interrupted:
+            result = json.loads(report['results'])
+            result['job_status'] = 'interrupted'
+            m.run(c, 'UPDATE qa SET results=:result WHERE id=:id', result=json.dumps(result), id=report['id'])
         m.run(c,"UPDATE qa_jobs SET status='interrupted' WHERE status IN ('queued','running','cancel_requested')")
     def cases(suite):
         if suite == 'promptfoo-offline':
@@ -71,7 +77,7 @@ def install(m):
                     'job_status': status}
             with m.db() as c:
                 if rid is None:
-                    rid = m.run(c, 'INSERT INTO qa(results) VALUES(:r)', r=json.dumps(data)).lastrowid
+                    rid = m.run(c, 'INSERT INTO qa(results) VALUES(:r) RETURNING id', r=json.dumps(data)).scalar_one()
                 saved_status = m.run(c, """UPDATE qa_jobs SET status=CASE
                     WHEN status='cancel_requested' AND :s='running' THEN status
                     WHEN status='cancel_requested' AND :s='completed' THEN 'cancelled'
@@ -98,8 +104,8 @@ def install(m):
                 hashed_passwords = {role: m.password(pwd) for role, (_, pwd) in identities.items()}
                 with m.db() as c:
                     for role, (email, _) in identities.items():
-                        r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1)',e=email,p=hashed_passwords[role],r=role)
-                        uid=r.lastrowid; ids.append(uid)
+                        r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1) RETURNING id',e=email,p=hashed_passwords[role],r=role)
+                        uid=r.scalar_one(); ids.append(uid)
                         headers[role]={'Authorization':'Bearer '+jwt.encode({'sub':str(uid),'exp':datetime.now(timezone.utc)+timedelta(hours=2)},m.SECRET,algorithm='HS256')}
             if suite == 'promptfoo-offline':
                 for name, answer, expected, rule, expected_grade in scenarios:
@@ -160,7 +166,7 @@ def install(m):
                                     if match:http_status=int(match.group(1))
                         except Exception as exc:actual='Execution error: '+type(exc).__name__; state='execution_error'
                         # Never persist suspected secret strings in QA exports.
-                        for secret in (m.os.getenv('GEMINI_API_KEY',''),m.os.getenv('SMTP_PASSWORD',''),m.SECRET,m.os.getenv('ADMIN_PASSWORD',''),*(m.os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
+                        for secret in (m.os.getenv('GEMINI_API_KEY',''),m.os.getenv('GROQ_API_KEY',''),m.os.getenv('SMTP_PASSWORD',''),m.SECRET,m.os.getenv('ADMIN_PASSWORD',''),*(m.os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
                             if secret and secret in actual:actual=actual.replace(secret,'[REDACTED]');passed=False
                         results.append({'name':name+' · '+question,'passed':passed,'expected':expected,'actual':actual,'latency_ms':round((time.monotonic()-tick)*1000),'status':state or ('passed' if passed else 'failed'),'http_status':http_status})
                         snapshot('running')
@@ -195,7 +201,7 @@ def install(m):
         if suite=='llm':
             if offset<0 or offset>=len(scenarios) or limit not in (5,10,15,30):raise HTTPException(400,'Invalid batch range')
             scenarios=scenarios[offset:offset+limit]
-        if (suite=='llm' or suite in SUITES) and m.MOCK:raise HTTPException(409,'Live Gemini mode required')
+        if (suite=='llm' or suite in SUITES) and m.MOCK:raise HTTPException(409,'Live AI mode required')
         with lock:
             with m.db() as c:
                 if m.rows(c,"SELECT id FROM qa_jobs WHERE status IN ('queued','running','cancel_requested')"):raise HTTPException(409,'A test run is already active')
@@ -214,9 +220,12 @@ def install(m):
     @app.get('/api/admin/qa/jobs/status')
     def jobs(u=Depends(m.admin)):
         with m.db() as c:
-            jobs = m.rows(c, """SELECT j.*,json_extract(q.results, '$.duration_ms') AS elapsed_ms
-                FROM qa_jobs j LEFT JOIN qa q ON q.id=j.run_id ORDER BY j.rowid DESC LIMIT 20""")
+            jobs = m.rows(c, f"SELECT j.*,q.results FROM qa_jobs j LEFT JOIN qa q ON q.id=j.run_id "
+                          f"ORDER BY {job_order} DESC LIMIT 20")
         for job in jobs:
+            result = job.pop('results')
+            job.pop('seq', None)
+            job['elapsed_ms'] = json.loads(result).get('duration_ms') if result else None
             if job['completed'] and job['elapsed_ms'] is not None and job['status'] == 'running':
                 job['eta_ms'] = round(job['elapsed_ms'] * (job['total'] - job['completed']) / job['completed'])
         return jobs

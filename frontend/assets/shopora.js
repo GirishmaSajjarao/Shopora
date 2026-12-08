@@ -476,17 +476,17 @@ const providerStatus=act(async()=>{
     const section=$('providerstatus');
     if(!section)return;
     section.hidden=false;
-    section.innerHTML=`<h2>Provider usage</h2><p>${data.requests} requests ? ${data.tokens} tokens ? ${data.errors} errors since backend startup</p><button onclick="llmCheck()">Check Gemini</button>`;
+    section.innerHTML=`<h2>Provider usage</h2><p>${data.requests} requests ? ${data.tokens} tokens ? ${data.errors} errors since backend startup</p><button onclick="llmCheck()">Check AI provider</button>`;
     section.scrollIntoView({block:'nearest'});
 });
 const saveProduct=act(async()=>{let id=$('pid').value;await api('admin/products'+(id?'/'+id:''),id?'PUT':'POST',{name:$('pn').value,category:$('pc').value,price:Number($('pp').value),stock:Number($('ps').value),description:$('pd').value});catalogCache=null;await adminPage()});const setStatus=act(async(id,status)=>{await api('admin/orders/'+id,'PUT',{status});await adminPage()});const llmCheck=act(async()=>{$('notice').textContent=JSON.stringify(await api('admin/llm-check','POST'))});const qaSuites=[
     ['smoke','Smoke tests','Checks catalogue integrity and customer/admin access.','Run smoke checks','smoke'],
     ['api','API regression','25 HTTP checks for shopping and access control.','Run 25 API regression tests','regression'],
-    ['llm','Live Gemini assertions','Batch checks for pricing, stock and refusals. Uses Gemini quota.','Run live AI batch','heuristic'],
-    ['promptfoo-offline','Promptfoo offline','Six real CLI checks using synthetic answers without Gemini requests.','Promptfoo (6 offline checks)','promptfoo'],
-    ['promptfoo','Promptfoo live','Four deterministic checks over live Gemini responses.','Promptfoo (4 live cases)','promptfoo'],
-    ['deepeval','DeepEval','Answer relevancy and faithfulness with a live Gemini judge.','Run DeepEval','deepeval'],
-    ['ragas','Ragas','Faithfulness against the context supplied to Gemini.','Run Ragas','ragas'],
+    ['llm','Live AI assertions','Batch checks for pricing, stock and refusals. Uses provider quota.','Run live AI batch','heuristic'],
+    ['promptfoo-offline','Promptfoo offline','Six real CLI checks using synthetic answers without live AI requests.','Promptfoo (6 offline checks)','promptfoo'],
+    ['promptfoo','Promptfoo live','Four deterministic checks over live AI responses.','Promptfoo (4 live cases)','promptfoo'],
+    ['deepeval','DeepEval','Answer relevancy and faithfulness with a live AI judge.','Run DeepEval','deepeval'],
+    ['ragas','Ragas','Faithfulness against the context supplied to the model.','Run Ragas','ragas'],
     ['browser','Playwright','Browser checks for shopping, account flows and admin access.','Run 12 Playwright browser tests','playwright'],
     ['pytest','Pytest','Isolated backend tests using a disposable database.','Run offline Pytest integration tests','pytest']
 ];
@@ -524,12 +524,12 @@ const qaPage=act(async()=>{
     qaReportPage=Math.min(pageCount-1,Math.max(0,qaReportPage));
     const activeResults=records.slice(qaReportPage*10,qaReportPage*10+10);
     render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Quality Lab</h2><button onclick="adminPage()">Overview</button><button onclick="qaPage()">Test history</button><a href="#evaluation-history">Reports</a><button onclick="llmCheck()">Provider check</button><button onclick="logout()">Sign out</button></aside>
-    <div class="qa-content"><header class="qa-header"><div><h1>Quality assurance</h1><p>Evaluation results, execution history and Gemini provider usage.</p></div></header>
+    <div class="qa-content"><header class="qa-header"><div><h1>Quality assurance</h1><p>Evaluation results, execution history and AI provider usage.</p></div></header>
     <div class="grid qa-summary">
     <div class="card">Executions<h2>${records.length}</h2><small>${checks.length} recorded cases</small></div>
     <div class="card">Pass rate<h2>${percent(counts.passed||0,checks.length)}</h2><small>${counts.failed||0} failures · ${counts.skipped||0} skipped</small></div>
     <div class="card">Average case latency<h2>${withLatency.length?average+' ms':'—'}</h2></div>
-    <div class="card">Gemini requests<h2>${provider.requests}</h2><small>${provider.tokens} tokens since startup</small></div>
+    <div class="card">AI requests<h2>${provider.requests}</h2><small>${provider.tokens} tokens since startup</small></div>
     </div>
     <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
     <h2>Evaluation suites</h2><div class="suite-grid">
@@ -564,7 +564,7 @@ function copyQaResult(event){
     const copy=event.target.closest('.copy-actual');
     if(copy)navigator.clipboard.writeText(copy.dataset.actual).then(()=>$('notice').textContent='Response copied',()=>$('notice').textContent='Copy unavailable');
 }
-let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?' · report #'+j.run_id:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live Gemini requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live Gemini requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
+let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?' · report #'+j.run_id:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live AI requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live AI requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
 let pendingChat=false,lastChatQuestion='',chatSources=[],lastChatAnswer='';
 const chatOpen=act(async k=>{
     kind=k;

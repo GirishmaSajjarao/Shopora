@@ -59,3 +59,33 @@ jobs:
           docker run --rm --network none --cpus 0.1 --memory 512m \
             --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
             shopora-ci-free python /workspace/scripts/check_cloud.py
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: shopora
+          POSTGRES_PASSWORD: synthetic-local-only
+          POSTGRES_DB: shopora_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shopora -d shopora_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify PostgreSQL commerce and restart persistence
+        env:
+          DATABASE_URL: postgresql://shopora:synthetic-local-only@127.0.0.1:5432/shopora_test
+          SHOPORA_POSTGRES_TEST: '1'
+        run: python scripts/test_postgres.py

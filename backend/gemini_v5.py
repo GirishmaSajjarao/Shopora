@@ -25,11 +25,33 @@ def retry_after(headers, fallback):
             return fallback
 
 
+PROVIDERS = {
+    'gemini': ('GEMINI_API_KEY', 'GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+    'groq': ('GROQ_API_KEY', 'GROQ_MODEL', 'openai/gpt-oss-20b'),
+}
+
+
+def provider_name():
+    return os.getenv('SHOPORA_AI_PROVIDER', 'gemini').strip().lower()
+
+
+def model_name():
+    _, variable, default = PROVIDERS[provider_name()]
+    return os.getenv(variable, default)
+
+
 def generate(prompt):
     global _next, _budget_day, _daily_requests
-    key=os.getenv('GEMINI_API_KEY',''); model=os.getenv('GEMINI_MODEL','gemini-3.5-flash-lite')
-    if not key:raise HTTPException(503,'Gemini API key missing')
-    if not re.fullmatch(r'[A-Za-z0-9_.-]+',model):raise HTTPException(500,'Invalid model configuration')
+    provider = provider_name()
+    if provider not in PROVIDERS:
+        raise HTTPException(500, 'Invalid AI provider configuration')
+    label = 'Groq' if provider == 'groq' else 'Gemini'
+    key = os.getenv(PROVIDERS[provider][0], '')
+    model = model_name()
+    if not key:
+        raise HTTPException(503, f'{label} API key missing')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?', model):
+        raise HTTPException(500, 'Invalid model configuration')
     try:
         delay = float(os.getenv('GEMINI_INTERVAL_SECONDS', '8'))
         daily_budget = int(os.getenv('GEMINI_DAILY_REQUEST_BUDGET', '0'))
@@ -37,7 +59,17 @@ def generate(prompt):
             raise ValueError
     except ValueError:
         raise HTTPException(500, 'Invalid Gemini pacing or budget configuration') from None
-    req=urllib.request.Request(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',data=json.dumps({'contents':[{'parts':[{'text':prompt}]}]}).encode(),headers={'Content-Type':'application/json','x-goog-api-key':key})
+    if provider == 'groq':
+        url = 'https://api.groq.com/openai/v1/chat/completions'
+        payload = {'model': model, 'messages': [{'role': 'user', 'content': prompt}],
+                   'max_completion_tokens': 2048}
+        headers = {'Authorization': f'Bearer {key}'}
+    else:
+        url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+        payload = {'contents': [{'parts': [{'text': prompt}]}]}
+        headers = {'x-goog-api-key': key}
+    headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers)
     with _lock:
         for attempt in range(3):
             today = datetime.now(timezone.utc).date()
@@ -51,10 +83,15 @@ def generate(prompt):
             _usage['requests']+=1
             try:
                 with urllib.request.urlopen(req,timeout=40) as r:data=json.load(r)
-                _usage['tokens']+=int(data.get('usageMetadata',{}).get('totalTokenCount',0))
-                parts=data['candidates'][0]['content']['parts']
-                answer=''.join(p.get('text','') for p in parts if not p.get('thought'))
-                if not answer:raise ValueError('Empty response')
+                if provider == 'groq':
+                    _usage['tokens'] += int(data.get('usage', {}).get('total_tokens', 0))
+                    answer = data['choices'][0]['message']['content']
+                else:
+                    _usage['tokens'] += int(data.get('usageMetadata', {}).get('totalTokenCount', 0))
+                    parts = data['candidates'][0]['content']['parts']
+                    answer = ''.join(p.get('text', '') for p in parts if not p.get('thought'))
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError('Empty response')
                 return answer
             except urllib.error.HTTPError as e:
                 _usage['errors']+=1
@@ -66,7 +103,7 @@ def generate(prompt):
                     if not re.fullmatch('[A-Z_]{1,64}',status):status=''
                 except Exception:
                     status = message = ''
-                detail=f'Gemini HTTP {code} {status}'.strip()
+                detail=f'{label} HTTP {code} {status}'.strip()
                 if code == 400 and status == 'FAILED_PRECONDITION':
                     if 'location is not supported' in message or 'free tier is not available in your country' in message:
                         detail += ': Google rejected the server location for Gemini API access'
@@ -80,5 +117,5 @@ def generate(prompt):
                 _next=max(_next,time.monotonic()+2**(attempt+1)+random.uniform(0, 1))
             except (OSError,KeyError,IndexError,ValueError,TypeError) as e:
                 _usage['errors']+=1
-                if attempt==2:raise HTTPException(502,'Gemini transport/response error: '+type(e).__name__)
+                if attempt==2:raise HTTPException(502,f'{label} transport/response error: {type(e).__name__}')
                 _next=max(_next,time.monotonic()+2**(attempt+1)+random.uniform(0, 1))

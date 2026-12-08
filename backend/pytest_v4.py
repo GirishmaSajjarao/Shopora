@@ -8,7 +8,7 @@ def run_pytest(emit):
     root=Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix='shopora-qa-') as tmp:
         report=Path(tmp)/'junit.xml'
-        env={k:v for k,v in os.environ.items() if k not in ('GEMINI_API_KEY','SMTP_PASSWORD','SMTP_USER','JWT_SECRET','DATABASE_URL','ADMIN_PASSWORD','ADMIN_EMAIL','SHOPORA_CLOUD','SHOPORA_STOREFRONT_DIR','SHOPORA_LIMITED_EVAL','ALLOW_EPHEMERAL_DB','EMAIL_PROVIDER','EMAIL_FROM','RESEND_API_KEY','BREVO_API_KEY')}
+        env={k:v for k,v in os.environ.items() if k not in ('GEMINI_API_KEY','GROQ_API_KEY','SHOPORA_AI_PROVIDER','SMTP_PASSWORD','SMTP_USER','JWT_SECRET','DATABASE_URL','ADMIN_PASSWORD','ADMIN_EMAIL','SHOPORA_CLOUD','SHOPORA_STOREFRONT_DIR','SHOPORA_LIMITED_EVAL','ALLOW_EPHEMERAL_DB','EMAIL_PROVIDER','EMAIL_FROM','RESEND_API_KEY','BREVO_API_KEY')}
         env.update(DATABASE_URL='sqlite:///'+str(Path(tmp)/'qa.db'),MOCK_MODE='true',EMAIL_VERIFICATION_REQUIRED='false',ADMIN_EMAIL='admin@shopora.local',ADMIN_PASSWORD='ShoporaDemo123!',PYTHONPATH=str(root))
         tick=time.monotonic()
         try:

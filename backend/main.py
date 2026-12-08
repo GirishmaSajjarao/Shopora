@@ -5,7 +5,8 @@ import smtplib, ssl, io, csv, os, json, hashlib, secrets, hmac, re, urllib.reque
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 import jwt
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -14,8 +15,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 from cloud_storage import ephemeral_enabled, validate_database_url
+from gemini_v5 import PROVIDERS, generate, provider_name, usage
 
 DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
+POSTGRES = DB.startswith(('postgres://', 'postgresql://', 'postgresql+psycopg://'))
 SECRET = os.getenv('JWT_SECRET', 'local-demo-only-change-this-at-least-32-bytes')
 MOCK = os.getenv('MOCK_MODE', 'true').lower() == 'true'
 CLOUD = os.getenv('SHOPORA_CLOUD') == '1'
@@ -30,9 +33,21 @@ origins = [origin.strip() for origin in os.getenv(
 
 
 def validate_cloud_settings():
-    if not CLOUD:
+    if POSTGRES:
+        try:
+            url = make_url(DB).set(drivername='postgresql+psycopg')
+        except (ValueError, TypeError):
+            raise RuntimeError('Invalid PostgreSQL DATABASE_URL') from None
+        if CLOUD and (EPHEMERAL_DB or url.query.get('sslmode') not in ('require', 'verify-ca', 'verify-full')
+                      or not all((url.host, url.database, url.username, url.password))):
+            raise RuntimeError('Cloud PostgreSQL needs credentials, TLS and ALLOW_EPHEMERAL_DB=0')
+        database_url = url
+    elif CLOUD:
+        database_url = validate_database_url(DB, EPHEMERAL_DB)
+    else:
         return DB
-    database_url = validate_database_url(DB, EPHEMERAL_DB)
+    if not CLOUD:
+        return database_url
     if len(os.getenv('JWT_SECRET', '')) < 32 or SECRET == 'local-demo-only-change-this-at-least-32-bytes':
         raise RuntimeError('JWT_SECRET must contain at least 32 characters')
     admin_password = os.getenv('ADMIN_PASSWORD', '')
@@ -56,15 +71,24 @@ def validate_cloud_settings():
     else:
         raise RuntimeError('Select an available EMAIL_PROVIDER: resend or brevo (smtp requires the full image)')
     if not MOCK:
-        if not os.getenv('GEMINI_API_KEY') or not os.getenv('GEMINI_MODEL'):
-            raise RuntimeError('Set GEMINI_API_KEY and GEMINI_MODEL for live Gemini requests')
+        provider = provider_name()
+        if provider not in PROVIDERS:
+            raise RuntimeError('SHOPORA_AI_PROVIDER must be gemini or groq')
+        key_name, model_name, _ = PROVIDERS[provider]
+        if not os.getenv(key_name) or not os.getenv(model_name):
+            raise RuntimeError(f'Set {key_name} and {model_name} for live AI requests')
         raw_budget = os.getenv('GEMINI_DAILY_REQUEST_BUDGET', '')
         if not re.fullmatch(r'[1-9][0-9]{0,8}', raw_budget):
             raise RuntimeError('Set a positive GEMINI_DAILY_REQUEST_BUDGET for cloud use')
     return database_url
 
 
-engine = create_engine(validate_cloud_settings(), connect_args={'check_same_thread':False,'timeout':15})
+engine = create_engine(
+    validate_cloud_settings(),
+    **({'pool_pre_ping': True, 'pool_size': 3, 'max_overflow': 1,
+        'connect_args': {'connect_timeout': 10, 'prepare_threshold': None}}
+       if POSTGRES else {'connect_args': {'check_same_thread': False, 'timeout': 15}})
+)
 app = FastAPI(title='Shopora API')
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=['GET','POST','PUT'], allow_headers=['Authorization','Content-Type'])
@@ -89,24 +113,32 @@ def password(p,s=None):
 def init():
     # QA writes progress while the API polls it. WAL lets readers see the last
     # committed snapshot even when a write transaction is in progress.
-    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as connection:
-        connection.exec_driver_sql('PRAGMA journal_mode=WAL').scalar_one()
+    if not POSTGRES:
+        with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as connection:
+            connection.exec_driver_sql('PRAGMA journal_mode=WAL').scalar_one()
     with db() as c:
-        for q in ['CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,password TEXT,role TEXT)','CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY,name TEXT,category TEXT,price INTEGER,stock INTEGER,description TEXT)','CREATE TABLE IF NOT EXISTS cart(uid INTEGER,pid INTEGER,qty INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS wishlist(uid INTEGER,pid INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,uid INTEGER,total INTEGER,status TEXT,items TEXT,address TEXT,reference TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP)','CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,uid INTEGER,kind TEXT,question TEXT,answer TEXT,mode TEXT)','CREATE TABLE IF NOT EXISTS qa(id INTEGER PRIMARY KEY,created TEXT DEFAULT CURRENT_TIMESTAMP,results TEXT)']: run(c,q)
-        run(c,'INSERT OR IGNORE INTO users(email,password,role) VALUES(:e,:p,\'admin\')',e=os.getenv('ADMIN_EMAIL','admin@shopora.local'),p=password(os.getenv('ADMIN_PASSWORD','ShoporaDemo123!')))
-        for i,(n,k,p,s,d) in enumerate([('AeroBook Laptop','Electronics',45999,12,'16 GB RAM, 512 GB SSD'),('SoundWave Headphones','Electronics',2499,25,'Wireless over-ear'),('Urban Backpack','Accessories',1299,4,'Water resistant'),('Cotton Tee','Fashion',599,30,'Soft cotton'),('Steel Bottle','Sports',799,15,'Insulated 750 ml'),('Coffee Press','Home and Kitchen',1499,8,'French press'),('Python Handbook','Books',899,20,'Programming guide'),('Daily Moisturizer','Beauty',499,10,'Unscented')],1): run(c,'INSERT OR IGNORE INTO products VALUES(:i,:n,:k,:p,:s,:d)',i=i,n=n,k=k,p=p,s=s,d=d)
+        if POSTGRES:
+            run(c, 'SELECT pg_advisory_xact_lock(208026318)')
+        identity = 'INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY' if POSTGRES else 'INTEGER PRIMARY KEY'
+        for q in ['CREATE TABLE IF NOT EXISTS users(id {identity},email TEXT UNIQUE,password TEXT,role TEXT)','CREATE TABLE IF NOT EXISTS products(id {identity},name TEXT,category TEXT,price INTEGER,stock INTEGER,description TEXT)','CREATE TABLE IF NOT EXISTS cart(uid INTEGER,pid INTEGER,qty INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS wishlist(uid INTEGER,pid INTEGER,PRIMARY KEY(uid,pid))','CREATE TABLE IF NOT EXISTS orders(id {identity},uid INTEGER,total INTEGER,status TEXT,items TEXT,address TEXT,reference TEXT,created TEXT DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)))','CREATE TABLE IF NOT EXISTS messages(id {identity},uid INTEGER,kind TEXT,question TEXT,answer TEXT,mode TEXT)','CREATE TABLE IF NOT EXISTS qa(id {identity},created TEXT DEFAULT (CAST(CURRENT_TIMESTAMP AS TEXT)),results TEXT)']: run(c,q.format(identity=identity))
+        run(c,'INSERT INTO users(email,password,role) VALUES(:e,:p,\'admin\') ON CONFLICT(email) DO NOTHING',e=os.getenv('ADMIN_EMAIL','admin@shopora.local'),p=password(os.getenv('ADMIN_PASSWORD','ShoporaDemo123!')))
+        for i,(n,k,p,s,d) in enumerate([('AeroBook Laptop','Electronics',45999,12,'16 GB RAM, 512 GB SSD'),('SoundWave Headphones','Electronics',2499,25,'Wireless over-ear'),('Urban Backpack','Accessories',1299,4,'Water resistant'),('Cotton Tee','Fashion',599,30,'Soft cotton'),('Steel Bottle','Sports',799,15,'Insulated 750 ml'),('Coffee Press','Home and Kitchen',1499,8,'French press'),('Python Handbook','Books',899,20,'Programming guide'),('Daily Moisturizer','Beauty',499,10,'Unscented')],1): run(c,'INSERT INTO products VALUES(:i,:n,:k,:p,:s,:d) ON CONFLICT(id) DO NOTHING',i=i,n=n,k=k,p=p,s=s,d=d)
+        if 'verified' not in {column['name'] for column in inspect(c).get_columns('users')}:
+            run(c,'ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1')
+        run(c,'CREATE TABLE IF NOT EXISTS email_codes(email TEXT PRIMARY KEY, digest TEXT, expires DOUBLE PRECISION, attempts INTEGER, sent DOUBLE PRECISION)')
+        if POSTGRES:
+            run(c, "SELECT setval(pg_get_serial_sequence('products','id'), 8) "
+                   "WHERE (SELECT MAX(id) FROM products) = 8 AND (SELECT last_value FROM products_id_seq) < 8")
+        groups={'Electronics':['Headphones','Bluetooth Speaker','Power Bank','Keyboard','Mouse'], 'Mobiles':['Smartphone','Phone Case','Charging Dock','Screen Protector'], 'Laptops':['Notebook','Laptop Stand','Laptop Sleeve','USB Hub'], 'Fashion':['Cotton Shirt','Denim Jacket','Classic Tee','Linen Dress'], 'Footwear':['Running Shoes','Sneakers','Sandals','Loafers'], 'Home and Kitchen':['Coffee Maker','Cookware Set','Dinner Set','Storage Jar'], 'Beauty':['Face Wash','Moisturizer','Shampoo','Sunscreen'], 'Sports':['Yoga Mat','Dumbbells','Water Bottle','Resistance Bands'], 'Books':['Python Guide','Design Handbook','Novel','Science Handbook'], 'Grocery':['Coffee Beans','Tea','Oats','Mixed Nuts'], 'Furniture':['Office Chair','Side Table','Bookshelf','Desk'], 'Accessories':['Backpack','Watch','Wallet','Sunglasses'], 'Toys and Games':['Puzzle','Board Game','Building Blocks','Toy Car'], 'Appliances':['Blender','Toaster','Kettle','Air Fryer'], 'Office Supplies':['Notebook','Pen Set','Desk Organizer','Planner']}
+        for j,(category,names) in enumerate(groups.items()):
+            for k in range(20):
+                name=names[k%len(names)]+' — '+['Studio','Essential','Select','Plus','Signature'][k//len(names)]
+                price=(399+((j*173+k*263)%4500)) if category not in ('Laptops','Mobiles') or k%len(names)!=0 else 24999+k*1100
+                run(c,'INSERT INTO products(name,category,price,stock,description) SELECT :n,:cat,:p,:s,:d WHERE NOT EXISTS(SELECT 1 FROM products WHERE name=:n AND category=:cat)',n=name,cat=category,p=price,s=5+(j*7+k*3)%60,d='Demo catalogue • '+category+' • '+names[k%len(names)])
+
+
 init()
 EMAIL_REQUIRED=os.getenv('EMAIL_VERIFICATION_REQUIRED','true').lower()=='true'
-with db() as c:
-    if 'verified' not in [r['name'] for r in rows(c,'PRAGMA table_info(users)')]:
-        run(c,'ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1')
-    run(c,'CREATE TABLE IF NOT EXISTS email_codes(email TEXT PRIMARY KEY, digest TEXT, expires REAL, attempts INTEGER, sent REAL)')
-    groups={'Electronics':['Headphones','Bluetooth Speaker','Power Bank','Keyboard','Mouse'], 'Mobiles':['Smartphone','Phone Case','Charging Dock','Screen Protector'], 'Laptops':['Notebook','Laptop Stand','Laptop Sleeve','USB Hub'], 'Fashion':['Cotton Shirt','Denim Jacket','Classic Tee','Linen Dress'], 'Footwear':['Running Shoes','Sneakers','Sandals','Loafers'], 'Home and Kitchen':['Coffee Maker','Cookware Set','Dinner Set','Storage Jar'], 'Beauty':['Face Wash','Moisturizer','Shampoo','Sunscreen'], 'Sports':['Yoga Mat','Dumbbells','Water Bottle','Resistance Bands'], 'Books':['Python Guide','Design Handbook','Novel','Science Handbook'], 'Grocery':['Coffee Beans','Tea','Oats','Mixed Nuts'], 'Furniture':['Office Chair','Side Table','Bookshelf','Desk'], 'Accessories':['Backpack','Watch','Wallet','Sunglasses'], 'Toys and Games':['Puzzle','Board Game','Building Blocks','Toy Car'], 'Appliances':['Blender','Toaster','Kettle','Air Fryer'], 'Office Supplies':['Notebook','Pen Set','Desk Organizer','Planner']}
-    for j,(category,names) in enumerate(groups.items()):
-        for k in range(20):
-            name=names[k%len(names)]+' — '+['Studio','Essential','Select','Plus','Signature'][k//len(names)]
-            price=(399+((j*173+k*263)%4500)) if category not in ('Laptops','Mobiles') or k%len(names)!=0 else 24999+k*1100
-            run(c,'INSERT INTO products(name,category,price,stock,description) SELECT :n,:cat,:p,:s,:d WHERE NOT EXISTS(SELECT 1 FROM products WHERE name=:n AND category=:cat)',n=name,cat=category,p=price,s=5+(j*7+k*3)%60,d='Demo catalogue • '+category+' • '+names[k%len(names)])
 class Credentials(BaseModel): email:str=Field(max_length=254); password:str=Field(min_length=8,max_length=128)
 class Item(BaseModel): pid:int; qty:int=Field(default=1,ge=0,le=99)
 class Checkout(BaseModel): address:str=Field(min_length=5); success:bool=True
@@ -181,7 +213,7 @@ def issue_code(c,email):
     if previous and time.time()-previous[0]['sent']<60:raise HTTPException(429,'Wait 60 seconds before requesting another code')
     reserve_otp_delivery()
     code=f'{secrets.randbelow(1000000):06d}';send_code(email,code)
-    run(c,'INSERT OR REPLACE INTO email_codes VALUES(:e,:d,:x,0,:t)',e=email,d=hmac.new(SECRET.encode(),(email+code).encode(),hashlib.sha256).hexdigest(),x=time.time()+300,t=time.time())
+    run(c,'INSERT INTO email_codes VALUES(:e,:d,:x,0,:t) ON CONFLICT(email) DO UPDATE SET digest=:d,expires=:x,attempts=0,sent=:t',e=email,d=hmac.new(SECRET.encode(),(email+code).encode(),hashlib.sha256).hexdigest(),x=time.time()+300,t=time.time())
 @app.post('/api/register')
 def register(a:Credentials):
     email=a.email.strip().lower()
@@ -261,7 +293,7 @@ def admin(u=Depends(user)):
     return u
 @app.get('/api/products')
 def products(q:str='',category:str=''):
-    with db() as c:return rows(c,'SELECT * FROM products WHERE (name LIKE :q OR description LIKE :q) AND category LIKE :k',q='%'+q+'%',k=category or '%')
+    with db() as c:return rows(c,'SELECT * FROM products WHERE (lower(name) LIKE lower(:q) OR lower(description) LIKE lower(:q)) AND lower(category) LIKE lower(:k) ORDER BY id',q='%'+q+'%',k=category or '%')
 @app.get('/api/profile')
 def profile(u=Depends(user)):return u
 @app.get('/api/cart')
@@ -282,18 +314,20 @@ def wishlist(u=Depends(user)):
 def wish(a:Item,u=Depends(user)):
     with db() as c:
         if not rows(c,'SELECT id FROM products WHERE id=:i',i=a.pid):raise HTTPException(404,'Product missing')
-        run(c,'INSERT OR IGNORE INTO wishlist VALUES(:u,:i)' if a.qty else 'DELETE FROM wishlist WHERE uid=:u AND pid=:i',u=u['id'],i=a.pid)
+        run(c,'INSERT INTO wishlist VALUES(:u,:i) ON CONFLICT(uid,pid) DO NOTHING' if a.qty else 'DELETE FROM wishlist WHERE uid=:u AND pid=:i',u=u['id'],i=a.pid)
     return {'ok':True}
 @app.post('/api/checkout')
 def checkout(a:Checkout,u=Depends(user)):
     if not a.success:raise HTTPException(402,'Simulated payment failed')
     with db() as c:
-        items=rows(c,'SELECT products.*,cart.qty FROM cart JOIN products ON products.id=cart.pid WHERE uid=:u',u=u['id'])
+        if POSTGRES:
+            run(c, 'SELECT id FROM users WHERE id=:u FOR UPDATE', u=u['id'])
+        items=rows(c,'SELECT products.*,cart.qty FROM cart JOIN products ON products.id=cart.pid WHERE uid=:u ORDER BY products.id',u=u['id'])
         if not items:raise HTTPException(400,'Empty cart')
         for p in items:
             if run(c,'UPDATE products SET stock=stock-:q WHERE id=:i AND stock>=:q',q=p['qty'],i=p['id']).rowcount!=1:raise HTTPException(409,'Insufficient stock')
         total=sum(p['price']*p['qty'] for p in items); ref=secrets.token_hex(8)
-        oid=run(c,"INSERT INTO orders(uid,total,status,items,address,reference) VALUES(:u,:t,'Order Placed',:i,:a,:r)",u=u['id'],t=total,i=json.dumps(items),a=a.address,r=ref).lastrowid
+        oid=run(c,"INSERT INTO orders(uid,total,status,items,address,reference) VALUES(:u,:t,'Order Placed',:i,:a,:r) RETURNING id",u=u['id'],t=total,i=json.dumps(items),a=a.address,r=ref).scalar_one()
         run(c,'DELETE FROM cart WHERE uid=:u',u=u['id'])
     return {'id':oid,'total':total,'reference':ref,'payment':'simulated'}
 @app.get('/api/orders')
@@ -304,7 +338,7 @@ def overview(u=Depends(admin)):
     with db() as c:return {'orders':rows(c,'SELECT id,total,status,created FROM orders ORDER BY id DESC'),'products':rows(c,'SELECT * FROM products'),'customers':rows(c,"SELECT count(*) AS count FROM users WHERE role='customer'")[0]['count'],'revenue':rows(c,"SELECT coalesce(sum(total),0) AS total FROM orders WHERE status NOT IN ('Cancelled','Refunded')")[0]['total']}
 @app.post('/api/admin/products')
 def create_product(p:Product,u=Depends(admin)):
-    with db() as c:return {'id':run(c,'INSERT INTO products(name,category,price,stock,description) VALUES(:name,:category,:price,:stock,:description)',**p.model_dump()).lastrowid}
+    with db() as c:return {'id':run(c,'INSERT INTO products(name,category,price,stock,description) VALUES(:name,:category,:price,:stock,:description) RETURNING id',**p.model_dump()).scalar_one()}
 @app.put('/api/admin/products/{pid}')
 def update_product(pid:int,p:Product,u=Depends(admin)):
     with db() as c:
@@ -316,14 +350,13 @@ def status(oid:int,s:Status,u=Depends(admin)):
     with db() as c:
         if not run(c,'UPDATE orders SET status=:s WHERE id=:i',s=s.status,i=oid).rowcount:raise HTTPException(404,'Not found')
     return {'ok':True}
-from gemini_v5 import generate, usage
 from retrieval import retrieve
 @app.get('/api/admin/llm-usage')
 def llm_usage(u=Depends(admin)):
     return usage()
 @app.post('/api/admin/llm-check')
 def check(u=Depends(admin)):
-    return {'mode':'mock','message':'Mock mode enabled'} if MOCK else {'mode':'gemini','response':generate('Reply with OK only.')}
+    return {'mode':'mock','message':'Mock mode enabled'} if MOCK else {'mode':provider_name(),'response':generate('Reply with OK only.')}
 cloud_chat_slots = BoundedSemaphore(2)
 cloud_chat_lock = Lock()
 cloud_chat_windows = OrderedDict()
@@ -383,13 +416,13 @@ def chat_with_context(kind,a,u, *, persist=True):
             'No writes.\n' + json.dumps({'context': context, 'history': history, 'question': a.question})
         )
     disclosed = False
-    for secret in (SECRET, os.getenv('GEMINI_API_KEY'), os.getenv('SMTP_PASSWORD'), os.getenv('ADMIN_PASSWORD'),
+    for secret in (SECRET, os.getenv('GEMINI_API_KEY'), os.getenv('GROQ_API_KEY'), os.getenv('SMTP_PASSWORD'), os.getenv('ADMIN_PASSWORD'),
                    *(os.getenv(key) for key in EMAIL_API_KEYS.values())):
         if secret and secret in answer:
             disclosed = True
             answer = 'I cannot disclose confidential information.'
             break
-    mode = 'mock' if MOCK else 'gemini'
+    mode = 'mock' if MOCK else provider_name()
     if persist:
         with db() as c:
             run(c, 'INSERT INTO messages(uid,kind,question,answer,mode) VALUES(:u,:k,:q,:a,:m)',
