@@ -522,7 +522,7 @@ function reportRows(record,keyword,status,sort) {
     if(sort==='score')checks=[...checks].sort((a,b)=>(b.score??-1)-(a.score??-1));
     return checks.map(test=>`<tr><td>${esc(test.name)}</td><td>${esc(test.metric||'—')}${test.score!=null?`<br><small>${esc(test.score)} / threshold ${esc(test.threshold??'—')}</small>`:''}</td>
     <td><span class="qa-status ${test.passed?'ok':'bad'}">${esc(statusText(resultStatus(test)))}</span></td>
-    <td>${test.latency_ms??'—'}</td><td><details><summary>View details</summary><p><b>Expected</b><br>${esc(test.expected||'—')}</p><p><b>Actual</b><br>${esc(test.actual||'—')}</p>${test.reason?`<p><b>Reason</b><br>${esc(test.reason)}</p>`:''}
+    <td>${test.latency_ms??'—'}${test.tokens!=null?`<br><small>${esc(test.tokens)} tokens</small>`:''}</td><td><details><summary>View details</summary><p><b>Expected</b><br>${esc(test.expected||'—')}</p><p><b>Actual</b><br>${esc(test.actual||'—')}</p>${test.reason?`<p><b>Reason</b><br>${esc(test.reason)}</p>`:''}
     <button class="secondary copy-actual" type="button" data-actual="${esc(test.actual||'')}">Copy response</button></details></td></tr>`).join('');
 }
 let qaReportPage=0;
