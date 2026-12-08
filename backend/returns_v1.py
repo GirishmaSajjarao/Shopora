@@ -27,6 +27,8 @@ def install(m):
             refund_amount INTEGER NOT NULL DEFAULT 0,
             CHECK (state IN ('pending','declined','refunded')))""")
 
+    customer_fields = 'order_id,reason,note,state,requested_at,resolved_at,refund_amount'
+
     @m.app.post('/api/orders/{order_id}/return')
     def request_return(order_id: int, request: ReturnInput, u=Depends(m.user)):
         if u['role'] != 'customer':
@@ -35,7 +37,7 @@ def install(m):
             order = m.rows(c, 'SELECT status FROM orders WHERE id=:id AND uid=:uid', id=order_id, uid=u['id'])
             if not order:
                 raise HTTPException(404, 'Order not found')
-            existing = m.rows(c, 'SELECT * FROM order_returns WHERE order_id=:id', id=order_id)
+            existing = m.rows(c, f'SELECT {customer_fields} FROM order_returns WHERE order_id=:id', id=order_id)
             if existing:
                 return existing[0]
             if order[0]['status'] != 'Delivered':
@@ -44,7 +46,7 @@ def install(m):
                        VALUES(:id,:reason,:note,'pending',:timestamp) ON CONFLICT(order_id) DO NOTHING""",
                   id=order_id, reason=request.reason, note=request.note.strip(),
                   timestamp=datetime.now(timezone.utc).isoformat())
-            return m.rows(c, 'SELECT * FROM order_returns WHERE order_id=:id', id=order_id)[0]
+            return m.rows(c, f'SELECT {customer_fields} FROM order_returns WHERE order_id=:id', id=order_id)[0]
 
     @m.app.get('/api/admin/returns')
     def return_queue(u=Depends(m.admin)):

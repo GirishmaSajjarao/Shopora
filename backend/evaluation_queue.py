@@ -3,7 +3,7 @@ import json
 import time
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -51,7 +51,7 @@ class EvaluationRequest(BaseModel):
     dataset: Literal['catalogue', 'safety', 'refunds']
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=1, ge=1, le=3)
-    case_ids: list[str] = Field(default_factory=list, max_length=3)
+    case_ids: list[Annotated[str, Field(pattern=r'^EV-\d{2}$')]] = Field(default_factory=list, max_length=3)
 
 
 def expire(c):

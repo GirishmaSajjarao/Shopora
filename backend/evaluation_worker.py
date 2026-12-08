@@ -8,7 +8,6 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -91,15 +90,13 @@ def ragas_score(m, metric, case):
             return m.generate(prompt)
 
     class LocalEmbeddings(Embeddings):
+        def __init__(self):
+            from fastembed import TextEmbedding
+            self.model = TextEmbedding(model_name=os.environ['SHOPORA_EMBEDDING_MODEL'],
+                                       cache_dir=os.getenv('SHOPORA_EMBEDDING_CACHE'), threads=1)
+
         def embed_documents(self, texts):
-            body = json.dumps({'model': os.environ['SHOPORA_OLLAMA_EMBED_MODEL'], 'input': texts}).encode()
-            req = urllib.request.Request('http://127.0.0.1:11434/api/embed', body,
-                                         {'Content-Type': 'application/json'})
-            with urllib.request.urlopen(req, timeout=30) as response:
-                result = json.load(response)['embeddings']
-            if len(result) != len(texts) or not all(result):
-                raise ValueError('Local embedding result is incomplete')
-            return result
+            return [vector.tolist() for vector in self.model.embed(texts)]
 
         def embed_query(self, query):
             return self.embed_documents([query])[0]
@@ -158,7 +155,7 @@ def execute(job):
     threshold = .3 if metric == 'hallucination' else .7
     definition = METRICS[framework][metric][1]
     version = importlib.metadata.version(framework)
-    embedding = os.getenv('SHOPORA_OLLAMA_EMBED_MODEL') if (
+    embedding = os.getenv('SHOPORA_EMBEDDING_MODEL') if (
         framework == 'ragas' and metric in EMBEDDING_METRICS) else None
     mode = ('framework_deterministic' if metric in DETERMINISTIC_METRICS else
             'local_embeddings' if metric=='semantic_similarity' else 'live_model_judge')
@@ -179,7 +176,7 @@ def execute(job):
         status = 'unsupported'
         passed = False
         if framework == 'ragas' and metric in EMBEDDING_METRICS and not embedding:
-            reason = 'Configure an Ollama embedding model on the worker to run this metric.'
+            reason = 'Configure a local FastEmbed model on the worker to run this metric.'
         else:
             try:
                 score, explanation = (deep_score(model, metric, case, threshold) if framework == 'deepeval'
@@ -207,7 +204,8 @@ def execute(job):
     return {'type':f'{framework} evaluation (local worker)', 'suite':framework, 'framework':framework,
             'framework_version':version, 'dataset':job['dataset'], 'metric':metric, 'definition':definition,
             'model':job['model'], 'provider':job['provider'], 'execution':'local_worker',
-            'evaluation_mode':mode, 'embedding_model':embedding, 'worker_peak_mib':peak_mib(),
+            'evaluation_mode':mode, 'embedding_model':embedding, 'embedding_provider':'fastembed' if embedding else None,
+            'worker_peak_mib':peak_mib(),
             'duration_ms':round((time.monotonic()-start)*1000), 'checks':checks}
 
 

@@ -95,4 +95,6 @@ Version history is in [docs/versions](docs/versions/). Local SQLite backup snaps
 
 ## Full-stack cloud service
 
-The live Render Free storefront and API use temporary SQLite and HTTPS email verification. [Open Shopora on Render](https://shopora-0xlw.onrender.com/) The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)
+The live Render Free storefront and API use Neon PostgreSQL, Brevo email verification, and Groq chat. Quality Lab queues DeepEval and Ragas on a local worker. Returns use an administrator-approved simulated refund. [Open Shopora on Render](https://shopora-0xlw.onrender.com/) The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)
+
+[AI evaluation architecture](docs/AI_EVALUATION_ARCHITECTURE.md) · [DeepEval validation](docs/DEEPEVAL_VALIDATION_REPORT.md) · [Ragas validation](docs/RAGAS_VALIDATION_REPORT.md)

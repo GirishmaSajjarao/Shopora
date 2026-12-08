@@ -47,6 +47,11 @@ jobs:
           docker run --rm --network none \
             --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
             shopora-ci-backend python /workspace/scripts/test_pages_preview.py
+      - name: Verify native DeepEval and Ragas tool controls offline
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            shopora-ci-backend python /workspace/scripts/test_framework_tools.py
       - name: Build and exercise the single-origin cloud image
         run: |
           docker build --target cloud -f backend/Dockerfile -t shopora-ci-cloud .

@@ -488,7 +488,7 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
     data=json.loads(r[0]['results']); records=[['Run ID','Created','Test','Passed','Duration ms','Type','Expected','Actual','Test latency ms','Status','HTTP status','Metric','Score','Threshold','Reason']]+[[rid,r[0]['created'],x['name'],str(x['passed']),data['duration_ms'],data['type'],x.get('expected',''),x.get('actual',''),x.get('latency_ms',''),x.get('status','provider_error' if str(x.get('actual','')).startswith('Provider error:') else 'passed' if x['passed'] else 'failed'),x.get('http_status',''),x.get('metric',''),x.get('score',''),x.get('threshold',''),x.get('reason','')] for x in data['checks']]
     if data.get('framework'):
         metadata = ['framework', 'framework_version', 'dataset', 'provider', 'model', 'execution',
-                    'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_model']
+                    'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_provider', 'embedding_model']
         records[0].extend(key.replace('_',' ').title() for key in metadata)
         records[0].extend(['Tokens', 'Judge Requests', 'Expected Control Pass'])
         for row, check in zip(records[1:], data['checks']):

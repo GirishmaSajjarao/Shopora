@@ -122,3 +122,16 @@ The owner needs to approve the estimated plan and authorize the Render workspace
 - Render credential staging uses `GROQ_API_KEY`, `SHOPORA_POSTGRES_URL`, `BREVO_API_KEY`, and `BREVO_EMAIL_FROM`. Once staged, verify the configured free-tier accounts before switching `SHOPORA_AI_PROVIDER`, `GROQ_MODEL`, `DATABASE_URL`, `ALLOW_EPHEMERAL_DB`, `EMAIL_PROVIDER`, and `EMAIL_FROM`. PostgreSQL requires TLS in cloud mode. No SQLite customer, order or report data has been migrated.
 - Hosted customer OTP redemption, both hosted AI assistants, and a real hosted PostgreSQL redeploy test remain pending. The full evaluation image retains DeepEval and Ragas through the selected model adapter. Real model-judge scores need working provider credentials and the full evaluation image.
 - Live headless Chrome verified the homepage, hero and product images, search, category filtering, and a 390-pixel mobile viewport without browser JavaScript errors. PostgreSQL sessions now require a database-specific audience to prevent tokens from the old SQLite service from being reused during cutover.
+
+## Persistent production and evaluation checkout
+
+The existing Render Free service was switched to Neon PostgreSQL, Groq, and Brevo. Deployment `dep-dcc5k27lk1mc738nuhlg` passed both hosted assistants and real Brevo delivery and redemption. Verification covered invalid and expired codes, the resend limit, customer isolation, catalogue prices, checkout, wishlist, 25 API checks, and all four exports. Redeployment `dep-dcc5m5nf3r2c73bar5dg` preserved the test account, authenticated session, order, wishlist, and report. The 308 live products had matched the original catalogue exactly before cutover. No local SQLite customer data was copied.
+
+The Quality Lab adds a bounded evaluation queue and 54 synthetic cases. The Returns workflow checks delivered-order eligibility, administrator approval and duplicate protection for simulated refunds. [Architecture](AI_EVALUATION_ARCHITECTURE.md) · [DeepEval report](DEEPEVAL_VALIDATION_REPORT.md) · [Ragas report](RAGAS_VALIDATION_REPORT.md)
+
+### Live evaluation and Returns verification
+
+- The public Quality Lab queued and stored 19 genuine framework reports covering all 19 implemented metrics and 28 scored case runs. Unscored cases: 0. See the framework reports for exact scores and failed controls.
+- Reports 2 through 7 and the existing administrator session survived safe Render deployment `dep-dcc5u3ff3r2c73bbkhfg`. All four export formats downloaded successfully. The live Returns test verified OTP, eligibility, full simulated refund amount, administrator approval, duplicate prevention, and the customer's order history.
+- Peak workstation working set across the separate worker jobs was 391.3 MiB. The resource-capped Render Free Docker smoke reached 71 MiB peak. Render runs the storefront and queue. The full frameworks and optional CPU embedding model execute outside its 512 MB limit.
+- The live Playwright smoke verified administrator login, the Returns section and DeepEval/Ragas selectors. Offline CI passed PostgreSQL persistence, 18 workspace Python tests, 22 isolated backend checks, Promptfoo and Playwright. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48145602508)

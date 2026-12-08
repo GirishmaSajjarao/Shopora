@@ -1,5 +1,6 @@
 """Exercise the packaged cloud service with fresh SQLite state and no network."""
 from contextlib import contextmanager
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -114,7 +115,12 @@ def main():
             request('/api/admin/qa/capabilities', status=401)
             unavailable = request('/api/admin/qa/capabilities', token=token)['unavailable_suites']
             run_id = verify_suite('api', token)
+            queue = request('/api/admin/qa/evaluations', token=token)
+            assert queue['execution'] == 'local_worker' and sum(queue['datasets'].values()) == 54
+            request('/api/admin/qa/evaluations', status=401)
+            request('/api/admin/returns', status=401)
             if limited:
+                assert all(importlib.util.find_spec(name) is None for name in ('deepeval','ragas'))
                 assert set(unavailable) == {'browser', 'pytest', 'promptfoo', 'promptfoo-offline', 'deepeval', 'ragas'}
                 for suite in unavailable:
                     request(f'/api/admin/qa/jobs/{suite}', {}, token, status=503)

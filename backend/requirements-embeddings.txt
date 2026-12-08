@@ -1,0 +1,2 @@
+# Optional CPU embeddings for the external evaluation worker.
+fastembed==0.9.1
