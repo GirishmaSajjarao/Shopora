@@ -120,7 +120,8 @@ def generate(prompt, *, messages=None, tools=None, deadline=None):
                     message=data['choices'][0]['message']
                     if tools:
                         return {'role':'assistant','content':message.get('content') or '',
-                                'tool_calls':message.get('tool_calls') or []}
+                                'tool_calls':message.get('tool_calls') or [],
+                                'tokens':int(data.get('usage',{}).get('total_tokens',0))}
                     answer = message['content']
                 else:
                     _usage['tokens'] += int(data.get('usageMetadata', {}).get('totalTokenCount', 0))
@@ -130,7 +131,8 @@ def generate(prompt, *, messages=None, tools=None, deadline=None):
                         calls=[{'id':f'gemini-{i}','type':'function','function':{'name':part['functionCall']['name'],
                                 'arguments':json.dumps(part['functionCall'].get('args',{}))}}
                                for i,part in enumerate(parts) if 'functionCall' in part]
-                        return {'role':'assistant','content':answer,'tool_calls':calls,'_gemini_parts':parts}
+                        return {'role':'assistant','content':answer,'tool_calls':calls,'_gemini_parts':parts,
+                                'tokens':int(data.get('usageMetadata',{}).get('totalTokenCount',0))}
                 if not isinstance(answer, str) or not answer.strip():
                     raise ValueError('Empty response')
                 return answer

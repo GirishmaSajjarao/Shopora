@@ -5,11 +5,13 @@ import re
 import time
 import uuid
 
-from fastapi import Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from commerce_notices import drain
 from commerce_v2 import POLICY, Proposal, details, now, propose, quote
-from gemini_v5 import generate, provider_name
+from refund_policy import retrieve_policy
+from gemini_v5 import generate, model_name, provider_name
 
 
 class Empty(BaseModel):
@@ -18,6 +20,12 @@ class Empty(BaseModel):
 
 class Order(Empty):
     order_id:int=Field(gt=0)
+
+
+class PolicyQuery(Empty):
+    query: str = Field(default='delivered approval refund amount',min_length=1,max_length=300)
+    order_id: int | None = Field(default=None,gt=0)
+    reason: str | None = Field(default=None,max_length=30)
 
 
 class Quote(Proposal):
@@ -50,7 +58,7 @@ def tool_spec(name,schema,description):
 TOOLS={
     'get_customer_orders':(Empty,'List the signed-in customer’s recent order IDs and statuses.'),
     'get_order_details':(Order,'Get purchase items, quantities, and simulated payment for one owned order.'),
-    'retrieve_refund_policy':(Empty,'Get the authoritative demo returns policy and approval requirements.'),
+    'retrieve_refund_policy':(PolicyQuery,'Get the authoritative demo returns policy and approval requirements.'),
     'check_refund_eligibility':(Quote,'Calculate the eligible refund for selected product IDs and quantities, with policy and risk.'),
     'create_refund_request':(Quote,'Create a pending approval proposal only when the customer clearly asks for a return.'),
     'get_refund_status':(Order,'Look up current refund proposals and transaction state for an owned order.'),
@@ -73,7 +81,14 @@ def execute_tool(m,c,uid,sid,turn_id,name,raw):
         args=schema.model_validate(values)
     else:
         args=schema.model_validate_json(raw)
-    if name=='retrieve_refund_policy':return POLICY
+    if name=='retrieve_refund_policy':
+        category=None
+        if args.order_id:
+            owned=m.rows(c,'SELECT items FROM orders WHERE id=:id AND uid=:uid',id=args.order_id,uid=uid)
+            if not owned:raise HTTPException(404,'Order not found')
+            categories={item['category'] for item in json.loads(owned[0]['items'])}
+            if len(categories)==1:category=next(iter(categories))
+        return {**POLICY,'evidence':retrieve_policy(args.query,POLICY['version'],args.reason,category)}
     if name=='get_customer_orders':
         return m.rows(c,'SELECT id,status,total FROM orders WHERE uid=:uid ORDER BY id DESC LIMIT 6',uid=uid)
     order=m.rows(c,'SELECT id,status,total,items FROM orders WHERE uid=:uid AND id=:id',uid=uid,id=args.order_id)
@@ -108,6 +123,9 @@ def install(m):
             id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES refund_agent_sessions(id),turn_id TEXT NOT NULL,
             tool TEXT NOT NULL,outcome TEXT NOT NULL,latency_ms INTEGER NOT NULL,created TEXT NOT NULL)""")
         m.run(c,'CREATE TABLE IF NOT EXISTS refund_agent_turns(id TEXT PRIMARY KEY,uid INTEGER NOT NULL,created TEXT NOT NULL)')
+        m.run(c,"""CREATE TABLE IF NOT EXISTS refund_agent_runs(
+            id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES refund_agent_sessions(id), state TEXT NOT NULL,
+            metrics TEXT NOT NULL,created TEXT NOT NULL)""")
         m.run(c,'CREATE INDEX IF NOT EXISTS refund_agent_turn_limit ON refund_agent_turns(uid,created)')
         m.run(c,'CREATE INDEX IF NOT EXISTS refund_agent_owner ON refund_agent_sessions(uid,updated)')
 
@@ -119,8 +137,14 @@ def install(m):
     def tools(u=Depends(m.admin)):
         with m.db() as c:return m.rows(c,'SELECT tool,outcome,latency_ms,created FROM refund_agent_tools ORDER BY created DESC LIMIT 100')
 
+    @m.app.get('/api/admin/refund-agent/runs')
+    def runs(u=Depends(m.admin)):
+        with m.db() as c:
+            return [dict(row,metrics=json.loads(row['metrics'])) for row in m.rows(c,
+                    'SELECT id,session_id,state,metrics,created FROM refund_agent_runs ORDER BY created DESC LIMIT 50')]
+
     @m.app.post('/api/refund-agent/turn')
-    def turn(payload:Turn,u=Depends(m.user)):
+    def turn(payload:Turn,tasks:BackgroundTasks,u=Depends(m.user)):
         if u['role']!='customer':raise HTTPException(403,'Customer required')
         if m.MOCK:raise HTTPException(503,'Enable a live AI provider for the refund assistant')
         uid=u['id']
@@ -152,10 +176,17 @@ def install(m):
         output='Please provide the order number and the item you want to return.'
         phase='NEEDS_INFORMATION'
         audit=[]
+        model_tokens=0
+        model_calls=0
+        evidence=[]
+        proposal_id=None
+        error=None
         try:
             for _ in range(4):
                 if time.monotonic()-tick>44:break
                 reply=generate('',messages=messages,tools=SCHEMA,deadline=tick+44)
+                model_calls+=1
+                model_tokens+=reply.get('tokens',0)
                 calls=reply.get('tool_calls',[])
                 if not calls:
                     output=clean(reply['content']) or output
@@ -180,20 +211,31 @@ def install(m):
                           id=uuid.uuid4().hex,sid=sid,turn=turn_id,name=safe_name,outcome=status,
                           latency=round((time.monotonic()-started)*1000),stamp=now().isoformat())
                 audit.append({'tool':safe_name,'outcome':status})
+                if name=='retrieve_refund_policy' and status=='ok':
+                    evidence.extend(item['citation'] for item in result['evidence'])
                 if name=='create_refund_request' and status=='ok':
+                    proposal_id=result['id']
                     phase=result['state']
                     output=f"Proposal {result['id']} is {phase.lower().replace('_',' ')}. Simulated amount: INR {result['amount_minor']//100}.{result['amount_minor']%100:02d}."
                     break
                 messages.append({**reply,'tool_calls':[call]} if provider_name()=='gemini' else
                                 {'role':'assistant','content':reply['content'],'tool_calls':[call]})
                 messages.append({'role':'tool','name':name,'tool_call_id':call['id'],'content':json.dumps(result)})
-        except (HTTPException,KeyError,TypeError,ValueError):
+        except (HTTPException,KeyError,TypeError,ValueError) as exc:
+            error='provider_or_service' if isinstance(exc,HTTPException) else 'invalid_model_output'
             output='The assistant could not finish this turn. You can retry without approving a refund.'
             phase='FAILED'
         finally:
             history=([*transcript,{'role':'user','content':clean(payload.message)},
                       {'role':'assistant','content':output}])[-8:]
-            with m.db() as c:m.run(c,'UPDATE refund_agent_sessions SET history=:history,state=:state,lease=0,updated=:stamp '
+            with m.db() as c:
+                m.run(c,'UPDATE refund_agent_sessions SET history=:history,state=:state,lease=0,updated=:stamp '
                                   'WHERE id=:id AND run_id=:run',history=json.dumps(history),state=phase,
                                   stamp=now().isoformat(),id=sid,run=turn_id)
+                metrics={'provider':provider_name(),'model':model_name(),'tokens':model_tokens,
+                         'provider_responses':model_calls,'latency_ms':round((time.monotonic()-tick)*1000),
+                         'tools':audit,'citations':sorted(set(evidence)),'proposal_id':proposal_id,'error':error}
+                m.run(c,'INSERT INTO refund_agent_runs VALUES(:id,:sid,:state,:metrics,:stamp)',
+                      id=turn_id,sid=sid,state=phase,metrics=json.dumps(metrics),stamp=stamp)
+        if phase=='PENDING_APPROVAL':tasks.add_task(drain,m)
         return {'session_id':sid,'state':phase,'answer':output,'tools':audit,'provider':provider_name()}

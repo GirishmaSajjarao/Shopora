@@ -407,17 +407,28 @@ function reviewCheckout(){
     checkoutAddress=$('address').value;
     checkoutRequestKey=crypto.randomUUID();
     render(`<div class="card"><h1>Review your order</h1><h2>Delivery address</h2><p>${esc(checkoutAddress)}</p>${summaryRows(checkoutItems)}
-    <p><strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></p>
+    <label>Pricing <select id="demoPricing" onchange="updateCheckoutQuote()"><option value="standard">Standard</option><option value="demo_offer">Demo discount and tax</option></select></label>
+    <label>Delivery <select id="demoDelivery" onchange="updateCheckoutQuote()"><option value="standard">Standard free delivery</option><option value="express">Demo express delivery</option></select></label>
+    <p id="demoBreakdown" aria-live="polite"><strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></p>
     <p>Demo payment. No card details are required.</p><button onclick="pay(true)">Place simulated order</button>
     <label>Demo payment method <select id="demoMethod"><option value="upi">UPI</option><option value="credit_card">Credit card</option><option value="debit_card">Debit card</option><option value="net_banking">Net banking</option><option value="wallet">Wallet</option><option value="cash_on_delivery">Cash on delivery</option></select></label>
     <button class="secondary" onclick="pay(false)">Simulate payment failure</button><button class="secondary" onclick="checkoutPage(checkoutAddress)">Edit address</button></div>`);
 }
+const updateCheckoutQuote=act(async()=>{
+    const pricing=$('demoPricing').value, delivery=$('demoDelivery').value;
+    const quote=await api('checkout/quote?profile='+pricing+'&delivery='+delivery);
+    if($('demoPricing')?.value!==pricing||$('demoDelivery')?.value!==delivery)return;
+    const lines=Object.values(quote.lines);
+    const sum=key=>lines.reduce((total,line)=>total+line[key],0)/100;
+    $('demoBreakdown').textContent='Total '+money(quote.total/100)+' ? Discounts '+money(sum('item_discount')+sum('order_discount'))+' ? Tax '+money(sum('tax'))+' ? Shipping '+money(quote.shipping/100);
+});
 const pay=act(async success=>{
     const method=$('demoMethod').value;
-    const result=await api('checkout','POST',{address:checkoutAddress,success,method,
-        idempotency_key:checkoutRequestKey+'-'+method+(success?'-ok':'-fail')});
+    const pricing_profile=$('demoPricing').value,delivery_method=$('demoDelivery').value;
+    const result=await api('checkout','POST',{address:checkoutAddress,success,method,pricing_profile,delivery_method,
+        idempotency_key:checkoutRequestKey+'-'+[method,pricing_profile,delivery_method,success?'ok':'fail'].join('-')});
     catalogCache=null;updateBadges();
-    render(`<div class="card"><h1>Order placed</h1><p>Order #${result.id} · ${money(result.total)}</p><p>Payment was simulated.</p><button onclick="showOrders()">View order history</button> <button class="secondary" onclick="home()">Continue shopping</button></div>`);
+    render(`<div class="card"><h1>Order placed</h1><p>Order #${result.id} · ${money(result.amount_minor/100)}</p><p>Payment was simulated.</p><button onclick="showOrders()">View order history</button> <button class="secondary" onclick="home()">Continue shopping</button></div>`);
 });
 const showWish=act(async()=>{
     const rows=await api('wishlist');media=await assetsReady;
@@ -442,7 +453,7 @@ const paymentReceipt=act(async id=>{
 });
 let refundSession='';
 const refundCenter=act(async()=>{
-    const [requests,sessions]=await Promise.all([api('refunds'),api('refund-agent/sessions')]);
+    const [requests,sessions,replacements,orders]=await Promise.all([api('refunds'),api('refund-agent/sessions'),api('replacements'),api('orders')]);
     const current=sessions.find(item=>item.id===refundSession);
     render(`<h1>Returns and refunds</h1><button class="secondary" onclick="showOrders()">Order history</button>
       <section class="card"><h2>Refund assistant</h2><p>Ask about an order, eligibility, or a simulated refund.</p>
@@ -451,8 +462,74 @@ const refundCenter=act(async()=>{
       ${sessions.length?`<label>Saved conversation <select onchange="if(this.value){refundSession=this.value;refundCenter()}"><option value="">Choose a session</option>${sessions.map(x=>`<option value="${esc(x.id)}" ${x.id===refundSession?'selected':''}>${esc(x.updated)} · ${esc(x.state)}</option>`).join('')}</select></label><button class="secondary" onclick="refundSession='';refundCenter()">New conversation</button>`:''}
       </section><section><h2>Refund requests</h2>${requests.map(x=>`<article class="card"><h3>Order #${x.order_id}</h3>
       <p>${esc(x.state)} · ${money(x.amount_minor/100)} simulated · ${esc(x.policy)}</p>
-      ${x.transaction_id?`<p>Receipt: ${esc(x.transaction_id)}</p>`:''}</article>`).join('')||'<p>No refund requests.</p>'}</section>`);
+      <p>Request ${esc(x.id)}</p>
+      <p>Requested ${esc(x.created)}${x.reviewed?' ? Reviewed '+esc(x.reviewed):''}</p>
+      ${x.state==='NEEDS_INFORMATION'?`<p>${esc(x.information_note||'Upload a new evidence image for review.')}</p>`:''}
+      ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)?`<button class="secondary" onclick="cancelRefund('${esc(x.id)}')">Cancel request</button>`:''}
+      <details><summary>Calculation</summary>${x.lines.map(line=>`<p>${esc(line.name||'Product #'+line.product_id)} ? ${line.quantity} ? ${money(line.amount_minor/100)}${line.tax===undefined?'':` ? Tax ${money(line.tax/100)} ? Discounts ${money((line.item_discount+line.order_discount)/100)}`}</p>`).join('')}<p>Refundable shipping ${money((x.shipping_minor||0)/100)}</p></details>
+      ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)&&['damaged','defective','wrong_item'].includes(x.reason)?`<form onsubmit="event.preventDefault();addEvidence('${esc(x.id)}',this)"><label>Private evidence (JPEG, PNG or WebP, 1 MiB) <input type="file" name="file" accept="image/jpeg,image/png,image/webp" required></label><button>Add evidence</button></form>`:''}
+      ${(x.evidence||[]).map((e,i)=>`<button class="secondary" onclick="getEvidence('${esc(x.id)}','${esc(e.id)}')">Download evidence ${i+1}</button>`).join('')}
+      ${x.transaction_id?`<p>Receipt: ${esc(x.transaction_id)}</p>`:''}</article>`).join('')||'<p>No refund requests.</p>'}</section>
+      <section><h2>Start a refund</h2>
+      ${orders.filter(o=>o.status==='Delivered'||o.status==='Returned').map(o=>`<details class="card"><summary>Refund items from order #${o.id}</summary>
+      <form onsubmit="event.preventDefault();submitRefund(${o.id},this,event.submitter.value)">
+      ${JSON.parse(o.items).map(item=>`<label>${esc(item.name)} quantity <input name="line-${item.id}" type="number" min="0" max="${item.qty}" value="0"></label>`).join('')}
+      <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option><option value="missing_item">Missing item</option><option value="change_of_mind">Change of mind</option></select></label>
+      <button value="quote">Preview refund</button><button value="submit">Send for approval</button><p aria-live="polite"></p></form></details>`).join('')||'<p>No delivered orders.</p>'}
+    </section><section><h2>Replacements</h2>
+      ${orders.filter(o=>o.status==='Delivered').map(o=>`<details class="card"><summary>Request a replacement for order #${o.id}</summary>
+        <form onsubmit="event.preventDefault();requestReplacement(${o.id},this)">
+          <label>Product <select name="product">${JSON.parse(o.items).map(item=>`<option value="${item.id}">${esc(item.name)}</option>`).join('')}</select></label>
+          <label>Quantity <input name="quantity" type="number" min="1" max="99" value="1" required></label>
+          <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option></select></label>
+          <button>Request replacement</button></form></details>`).join('')}
+      ${replacements.map(item=>`<article class="card"><h3>Replacement for order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>${item.reference?`<p>Simulated tracking ${esc(item.reference)}</p>`:''}</article>`).join('')||'<p>No replacement requests.</p>'}</section>`);
 });
+const submitRefund=act(async(order_id,form,action)=>{
+    const data=new FormData(form);
+    const items=[...data].filter(([key,value])=>key.startsWith('line-')&&Number(value)>0)
+        .map(([key,value])=>({product_id:Number(key.slice(5)),quantity:Number(value)}));
+    if(!items.length)throw Error('Select at least one item quantity.');
+    const request={order_id,items,reason:data.get('reason'),idempotency_key:form.dataset.key||crypto.randomUUID()};
+    form.dataset.key=request.idempotency_key;
+    const result=await api(action==='quote'?'refunds/quote':'refunds','POST',request);
+    if(action==='quote')form.querySelector('[aria-live]').textContent='Estimated simulated refund '+money(result.amount_minor/100)+' ? Policy '+result.policy;
+    else await refundCenter();
+});
+const cancelRefund=act(async id=>{await api('refunds/'+id+'/cancel','POST');await refundCenter();});
+const addEvidence=act(async(id,form)=>{
+    const file=form.elements.file.files[0];
+    if(!file||file.size>1048576)throw Error('Choose an image up to 1 MiB.');
+    const response=await fetch(base+'/api/refunds/'+id+'/evidence',{method:'POST',
+        headers:{Authorization:'Bearer '+token,'Content-Type':file.type},body:file});
+    if(!response.ok)throw Error((await response.json()).detail||'Upload failed.');
+    await refundCenter();
+});
+const getEvidence=act(async(id,eid)=>{
+    const response=await fetch(base+'/api/refunds/'+id+'/evidence/'+eid,{headers:{Authorization:'Bearer '+token}});
+    if(!response.ok)throw Error('Evidence is unavailable.');
+    const url=URL.createObjectURL(await response.blob());
+    const link=document.createElement('a');link.href=url;link.download='shopora-evidence.jpg';link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+const requestReplacement=act(async(order_id,form)=>{
+    const data=new FormData(form);
+    await api('replacements','POST',{order_id,reason:data.get('reason'),idempotency_key:crypto.randomUUID(),
+        items:[{product_id:Number(data.get('product')),quantity:Number(data.get('quantity'))}]});
+    await refundCenter();
+});
+const reviewReplacement=act(async(id,version,action)=>{
+    await api('admin/replacements/'+id,'POST',{version,action});await adminPage();
+});
+const askRefundEvidence=act(async(id,version,form)=>{
+    await api('admin/refunds/'+id+'/information','POST',{version,note:new FormData(form).get('reason')});
+    await adminPage();
+});
+function refundChart(title,values,format=String){
+    const rows=Object.entries(values).sort((a,b)=>b[1]-a[1]);
+    const largest=Math.max(1,...rows.map(row=>row[1]));
+    return `<section class="card order-chart"><h3>${esc(title)}</h3>${rows.map(([label,value])=>`<div><span>${esc(label.replaceAll('_',' '))}</span><meter min="0" max="${largest}" value="${value}" aria-label="${esc(label)}"></meter><strong>${esc(format(value))}</strong></div>`).join('')||'<p>No data in this period.</p>'}</section>`;
+}
 const refundTurn=act(async form=>{
     const button=form.querySelector('button');button.disabled=true;
     try{
@@ -475,7 +552,9 @@ const reviewReturn=act(async(id,action)=>{
     await adminPage();
 });
 const adminPage=act(async()=>{
-    const [data,returns,refunds,toolAudit]=await Promise.all([api('admin/overview'),api('admin/returns'),api('admin/refunds'),api('admin/refund-agent/tools')]);
+    const [data,returns,refunds,toolAudit,replacements,analytics,agentRuns]=await Promise.all([
+        api('admin/overview'),api('admin/returns'),api('admin/refunds'),api('admin/refund-agent/tools'),
+        api('admin/replacements'),api('admin/refund-analytics'),api('admin/refund-agent/runs')]);
     const grouped=Object.entries(data.orders.reduce((counts,order)=>{
         counts[order.status]=(counts[order.status]||0)+1;
         return counts;
@@ -516,7 +595,14 @@ const adminPage=act(async()=>{
       ${item.state==='PENDING_APPROVAL'?`<form onsubmit="event.preventDefault();reviewV2Refund('${esc(item.id)}','${esc(item.version)}',event.submitter.value,this)">
         <label>Decision reason <input name="reason" minlength="2" maxlength="240" required></label>
         <button value="approve">Approve exact simulated refund</button><button class="secondary" value="reject">Reject</button>
-      </form>`:''}</article>`).join('')}
+       ${['damaged','defective','wrong_item'].includes(item.reason)?`<button type="button" class="secondary" onclick="askRefundEvidence('${esc(item.id)}','${esc(item.version)}',this.form)">Request evidence</button>`:''}</form>`:''}</article>`).join('')}
+      <h2>Refund analytics ? last 90 days</h2>
+      <section class="card"><p>${analytics.requests} requests ? ${analytics.approval_rate===null?'Approval rate unavailable':Math.round(analytics.approval_rate*100)+'% approved'} ? ${money(analytics.refunded_minor/100)} refunded</p>
+      <p>Average review time ${analytics.average_processing_seconds===null?'unavailable':Math.round(analytics.average_processing_seconds/60)+' minutes'}</p></section>
+      <div class="suite-grid">${refundChart('Refund reasons',analytics.reasons)}${refundChart('Department distribution',analytics.departments)}${refundChart('Refunded by month',analytics.monthly_minor,value=>money(value/100))}</div>
+      <h2>Replacement fulfillment</h2>${replacements.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>
+      ${(item.state==='REQUESTED'?['approve','reject']:item.state==='APPROVED'?['ship']:item.state==='SHIPPED'?['deliver']:[]).map(action=>`<button onclick="reviewReplacement('${esc(item.id)}','${esc(item.version)}','${action}')">${esc(action)}</button>`).join('')}</article>`).join('')||'<p>No replacement requests.</p>'}
+      <details class="card"><summary>Agent operations</summary>${agentRuns.map(run=>`<article><h3>${esc(run.state)} ? ${esc(run.id)}</h3><p>${esc(run.metrics.provider)} ? ${esc(run.metrics.model)} ? ${run.metrics.tokens} tokens ? ${run.metrics.latency_ms} ms</p><p>${esc(run.metrics.tools.map(tool=>tool.tool+' '+tool.outcome).join(' ? '))}</p>${run.metrics.citations.length?`<p>${esc(run.metrics.citations.join(', '))}</p>`:''}${run.metrics.error?`<p>${esc(run.metrics.error)}</p>`:''}</article>`).join('')||'<p>No agent runs recorded.</p>'}</details>
       <details class="card"><summary>Agent tool audit</summary>${toolAudit.map(event=>`<p>${esc(event.tool)} · ${esc(event.outcome)} · ${event.latency_ms} ms</p>`).join('')||'<p>No tool calls recorded.</p>'}</details>
       ${returns.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3>
       <p>${esc(item.reason)} ? ${esc(item.state)} ? ${money(item.total)}</p>

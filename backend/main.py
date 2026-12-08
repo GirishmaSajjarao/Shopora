@@ -3,12 +3,13 @@ from collections import OrderedDict
 from threading import BoundedSemaphore, Lock
 import smtplib, ssl, io, csv, os, json, hashlib, secrets, hmac, re, urllib.request, urllib.error, time
 from datetime import datetime, timedelta, timezone
-from fastapi import FastAPI, HTTPException, Depends, Header, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 import jwt
+from typing import Literal
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +17,9 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 from cloud_storage import ephemeral_enabled, validate_database_url
+import commerce_notices
 import commerce_v2
+import returns_v21
 import refund_agent
 from returns_v1 import POLICY as RETURN_POLICY, install as install_returns
 from gemini_v5 import PROVIDERS, generate, provider_name, usage
@@ -153,6 +156,8 @@ class Item(BaseModel): pid:int; qty:int=Field(default=1,ge=0,le=99)
 class Checkout(BaseModel):
     address: str = Field(min_length=5,max_length=800)
     success: bool = True
+    pricing_profile: Literal['standard','demo_offer'] = 'standard'
+    delivery_method: Literal['standard','express'] = 'standard'
     method: commerce_v2.PaymentMethod = 'upi'
     outcome: commerce_v2.PaymentOutcome = 'success'
     idempotency_key: str | None = Field(default=None,min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
@@ -341,10 +346,11 @@ def wish(a:Item,u=Depends(user)):
         run(c,'INSERT INTO wishlist VALUES(:u,:i) ON CONFLICT(uid,pid) DO NOTHING' if a.qty else 'DELETE FROM wishlist WHERE uid=:u AND pid=:i',u=u['id'],i=a.pid)
     return {'ok':True}
 @app.post('/api/checkout')
-def checkout(a:Checkout,u=Depends(user)):
+def checkout(a:Checkout,tasks:BackgroundTasks,u=Depends(user)):
     payment = commerce_v2.checkout(sys.modules[__name__],a,u['id'])
     if payment['outcome']!='success':
         raise HTTPException(402, {'message':'Simulated payment '+payment['outcome'], **payment})
+    tasks.add_task(commerce_notices.drain,sys.modules[__name__])
     return payment
 @app.get('/api/orders')
 def orders(u=Depends(user)):
@@ -536,7 +542,9 @@ from quality_v3 import install
 from evaluation_queue import install as install_evaluations
 install(sys.modules[__name__])
 install_returns(sys.modules[__name__])
+commerce_notices.install(sys.modules[__name__])
 commerce_v2.install(sys.modules[__name__])
+returns_v21.install(sys.modules[__name__])
 refund_agent.install(sys.modules[__name__])
 install_evaluations(sys.modules[__name__])
 

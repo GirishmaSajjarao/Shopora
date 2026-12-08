@@ -302,3 +302,95 @@ def test_v2_payment_refund_and_agent_controls(monkeypatch):
         ledger=main.run(conn,'SELECT SUM(amount) FROM refund_transactions WHERE payment_id=:id',
                         id=order['payment_id']).scalar_one()
     assert ledger==balance['captured_minor']
+
+
+def test_v21_evidence_pricing_and_replacement():
+    from io import BytesIO
+    from PIL import Image
+
+    def login(email, register=False):
+        identity={'email':email,'password':'ShoporaDemo123!'}
+        if register:
+            assert c.post('/api/register',json=identity).status_code==200
+        return {'Authorization':'Bearer '+c.post('/api/login',json=identity).json()['token']}
+
+    owner=login('v21-owner@example.test',True)
+    other=login('v21-other@example.test',True)
+    admin=login('admin@shopora.local')
+
+    def purchase(quantity,key):
+        assert c.post('/api/cart',headers=owner,json={'pid':1,'qty':quantity}).status_code==200
+        preview=c.get('/api/checkout/quote?profile=demo_offer&delivery=express',headers=owner).json()
+        order=c.post('/api/checkout',headers=owner,json={'address':'Synthetic evidence order',
+                     'pricing_profile':'demo_offer','delivery_method':'express','idempotency_key':key}).json()
+        assert order['captured_minor']==preview['total'] and preview['shipping']==9900
+        assert c.put(f"/api/admin/orders/{order['id']}",headers=admin,json={'status':'Delivered'}).status_code==200
+        return order,preview
+
+    order,preview=purchase(2,'v21-evidence')
+    proposal={'order_id':order['id'],'reason':'damaged','items':[{'product_id':1,'quantity':1}],'idempotency_key':'v21-proposal'}
+    first=c.post('/api/refunds',headers=owner,json=proposal).json()
+    snapshot=preview['lines']['1']
+    assert snapshot['item_discount'] and snapshot['order_discount'] and snapshot['tax']
+    assert first['shipping_minor']==0
+    endpoint='/api/refunds/'+first['id']+'/evidence'
+    reviewer='/api/admin/refunds/'+first['id']
+    assert c.post(reviewer+'/information',headers=admin,json={'version':first['version'],'note':'Upload damage photo'}).status_code==200
+    assert c.post(endpoint,headers={**other,'Content-Type':'image/png'},content=b'fake').status_code==404
+    assert c.post(endpoint,headers={**owner,'Content-Type':'image/png'},content=b'<html>').status_code==422
+    assert c.post(endpoint,headers={**owner,'Content-Type':'image/png'},content=b'0'*(1024*1024+1)).status_code==413
+    picture=BytesIO()
+    Image.new('RGB',(60,40),'red').save(picture,format='PNG')
+    evidence=c.post(endpoint,headers={**owner,'Content-Type':'image/png'},content=picture.getvalue()).json()
+    assert c.post(endpoint,headers={**owner,'Content-Type':'image/png'},content=picture.getvalue()).json()==evidence
+    assert c.get(endpoint+'/'+evidence['id'],headers=other).status_code==404
+    download=c.get(endpoint+'/'+evidence['id'],headers=admin)
+    assert download.content.startswith(b'\xff\xd8') and 'no-store' in download.headers['Cache-Control']
+    approval={'decision':'approve','version':first['version'],'reason':'Evidence reviewed'}
+    assert c.post(reviewer,headers=admin,json=approval).status_code==409
+    latest=c.get('/api/refunds',headers=owner).json()[0]
+    approval['version']=latest['version']
+    assert c.post(reviewer,headers=other,json=approval).status_code==403
+    partial=c.post(reviewer,headers=admin,json=approval).json()
+    assert partial['state']=='PARTIALLY_REFUNDED'
+    proposal['idempotency_key']='v21-remaining'
+    second=c.post('/api/refunds',headers=owner,json=proposal).json()
+    assert partial['amount_minor']+second['amount_minor']==preview['total']-9900
+    second_path='/api/admin/refunds/'+second['id']
+    assert c.post(second_path,headers=admin,json={**approval,'version':second['version']}).status_code==200
+
+    fresh,pricing=purchase(1,'v21-replace')
+    replacement={**proposal,'order_id':fresh['id'],'idempotency_key':'v21-replace-request'}
+    created=c.post('/api/replacements',headers=owner,json=replacement).json()
+    assert created['state']=='REQUESTED'
+    assert c.post('/api/refunds',headers=owner,json=replacement).status_code==409
+    path='/api/admin/replacements/'+created['id']
+    assert c.post(path,headers=owner,json={'action':'approve','version':created['version']}).status_code==403
+    assert c.post(path,headers=admin,json={'action':'ship','version':created['version']}).status_code==409
+    for stage,state in [('approve','APPROVED'),('ship','SHIPPED'),('deliver','DELIVERED')]:
+        payload={'action':stage,'version':created['version']}
+        result=c.post(path,headers=admin,json=payload).json()
+        assert result['state']==state
+        assert c.post(path,headers=admin,json=payload).json()==result
+    assert c.get('/api/replacements',headers=other).json()==[]
+    assert c.get('/api/admin/refund-analytics',headers=owner).status_code==403
+    analytics=c.get('/api/admin/refund-analytics',headers=admin).json()
+    assert analytics['refunded_minor']>=preview['total']-9900 and analytics['departments']['Electronics']>=2
+    stages={row['stage'] for row in c.get('/api/admin/commerce/notifications',headers=admin).json()}
+    assert {'payment','requested','information','approved','completed','replacement_delivered'}<=stages
+
+
+def test_v21_policy_semantics_and_notification_escaping():
+    from commerce_notices import message
+    from refund_policy import retrieve_policy
+
+    first=retrieve_policy('postage freight courier','test',limit=1)[0]
+    assert first['citation']=='test#shipping' and first['semantic_score']>0
+    assert first['keyword_score']==0
+    assert all(not row['citation'].endswith('#restricted') for row in
+               retrieve_policy('makeup cosmetics restricted','test','change_of_mind','Books'))
+    assert retrieve_policy('makeup cosmetics restricted','test','change_of_mind','Beauty')[0]['citation']=='test#restricted'
+    payload=message('completed',{'refund_id':'ref123','transaction_id':'tx123','amount_minor':12345,
+                                  'state':'REFUNDED','lines':[{'name':'<bad>','product_id':1,'quantity':2}]})
+    assert all(value in payload['htmlContent'] for value in ('ref123','tx123','INR 123.45','&lt;bad&gt;','demonstration'))
+    assert '<bad>' not in payload['htmlContent']
