@@ -511,7 +511,9 @@ async function openQaReport(id,page){
     if(report){report.open=true;report.scrollIntoView();}
 }
 const qaPage=act(async()=>{
-    const [history,provider]=await Promise.all([api('admin/qa'),api('admin/llm-usage')]);
+    const [history,provider,capabilities]=await Promise.all([
+        api('admin/qa'),api('admin/llm-usage'),api('admin/qa/capabilities')
+    ]);
     const records=history.map(run=>({run,data:JSON.parse(run.results)}));
     const checks=records.flatMap(record=>record.data.checks);
     const counts=checks.reduce((totals,test)=>{const status=resultStatus(test);totals[status]=(totals[status]||0)+1;return totals;},Object.create(null));
@@ -532,12 +534,14 @@ const qaPage=act(async()=>{
     <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
     <h2>Evaluation suites</h2><div class="suite-grid">
     ${qaSuites.map(([key,name,description,label,match])=>{
+        const unavailable=capabilities.unavailable_suites.includes(key);
         const found=records.find(record=>record.data.suite?record.data.suite===key:fold(record.data.type).includes(match));
         const cases=found?.data.checks||[];
         return `<section class="card"><h3>${esc(name)}</h3><p>${esc(description)}</p>
         ${found?`<small>Latest ${esc(found.run.created)} · ${percent(cases.filter(t=>t.passed).length,cases.length)} passed</small>`:'<small>No recorded execution</small>'}
         ${key==='llm'?'<div class="qa-batch"><label>Batch size <select id="llmLimit"><option>5</option><option>10</option><option>15</option><option>30</option></select></label><label>Start at <input id="llmStart" type="number" min="1" max="30" value="1"></label></div>':''}
-        <div class="suite-actions"><button ${key==='smoke'?'id="run" onclick="runQA()"':`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
+        ${unavailable?'<small>Requires the full evaluation image.</small>':''}
+        <div class="suite-actions"><button ${unavailable?'disabled ':''}${key==='smoke'?'id="run" onclick="runQA()"':`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
     }).join('')}</div>
     <div class="sectionhead"><h2>Execution progress</h2><button class="secondary" onclick="refreshJobs()">Refresh progress</button></div><div class="card" id="jobstatus" aria-live="polite"></div>
     <h2>Recent pass rates</h2><div class="card order-chart">${records.slice(0,8).map(({run,data})=>{const total=data.checks.length,passed=data.checks.filter(t=>t.passed).length;return `<div><span>#${run.id} · ${esc(data.type)}</span><meter aria-label="Run ${run.id} pass rate" min="0" max="${total||1}" value="${passed}"></meter><strong>${percent(passed,total)}</strong></div>`;}).join('')||'<p>No completed evaluations.</p>'}</div>

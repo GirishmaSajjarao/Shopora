@@ -1,3 +1,4 @@
+ARG SHOPORA_IMAGE_PROFILE=runtime
 FROM node:22-bookworm AS promptfoo
 RUN npm install -g promptfoo@0.125.1 --no-audit --no-fund
 FROM python:3.12-slim-bookworm AS runtime
@@ -15,7 +16,16 @@ COPY backend/offline_tests ./offline_tests
 USER shopora
 CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
 
-FROM runtime AS cloud
+FROM python:3.12-slim-bookworm AS lite
+WORKDIR /app
+COPY backend/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt && useradd -m shopora
+COPY backend/retrieval.py backend/main.py backend/gemini_v5.py backend/quality_v3.py backend/browser_v4.py backend/pytest_v4.py backend/evaluation_v6.py ./
+ENV SHOPORA_LIMITED_EVAL=1
+USER shopora
+CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
+
+FROM ${SHOPORA_IMAGE_PROFILE} AS cloud
 COPY frontend/index.html frontend/fallback.svg /app/storefront/
 COPY frontend/assets /app/storefront/assets
 ENV SHOPORA_CLOUD=1 SHOPORA_STOREFRONT_DIR=/app/storefront

@@ -95,4 +95,4 @@ Version history is in [docs/versions](docs/versions/). Local SQLite backup snaps
 
 ## Full-stack cloud service
 
-The Render Blueprint builds the complete storefront and backend in one container. Provisioning awaits an authorized workspace and plan approval. The public GitHub Pages site remains a portfolio preview. [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)
+Render Free can serve the storefront and API from one container using temporary SQLite and HTTPS email verification. The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)

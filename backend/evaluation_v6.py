@@ -18,7 +18,7 @@ def scenarios(m,suite):
 
 def redact(m,text):
     leaked=False
-    for secret in (os.getenv('GEMINI_API_KEY',''),os.getenv('SMTP_PASSWORD',''),m.SECRET,os.getenv('ADMIN_PASSWORD','')):
+    for secret in (os.getenv('GEMINI_API_KEY',''),os.getenv('SMTP_PASSWORD',''),m.SECRET,os.getenv('ADMIN_PASSWORD',''),*(os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
         if secret and secret in text:text=text.replace(secret,'[REDACTED]');leaked=True
     return text,leaked
 

@@ -1,5 +1,7 @@
 # Production environment
 
+For the Free service, see [Render Free variables](RENDER_FREE_DEPLOYMENT.md#update-the-existing-service). The table below covers the paid persistent profile.
+
 Enter sensitive values in Render's Blueprint setup form or **Service > Environment**. The blueprint sets the non-secret defaults and generates the JWT secret.
 
 | Variable | Production configuration |

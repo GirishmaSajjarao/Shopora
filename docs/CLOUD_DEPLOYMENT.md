@@ -1,11 +1,11 @@
 # Shopora cloud deployment
 
-The planned full-stack service is a single Render Docker Web Service. The cloud image serves the existing storefront and FastAPI from one HTTPS origin. A mounted SQLite disk retains accounts, orders and QA reports. GitHub Pages remains available as a separate portfolio preview.
+The optional paid full-stack service is a single Render Docker Web Service. The cloud image serves the existing storefront and FastAPI from one HTTPS origin. A mounted SQLite disk retains accounts, orders and QA reports. GitHub Pages remains available as a separate portfolio preview.
 
 | Setting | Planned value |
 | --- | --- |
 | Repository and branch | GirishmaSajjarao/Shopora, main |
-| Blueprint | render.yaml at the repository root |
+| Blueprint | render-paid.yaml at the repository root. Select this file explicitly. |
 | Build context and Dockerfile | Repository root and backend/Dockerfile |
 | Runtime | One Uvicorn process with Python 3.12, Node.js 22, Chromium, and the existing evaluation dependencies |
 | Compute | Render 1c-2g, a starting point of one CPU and 2 GB RAM |
@@ -18,7 +18,7 @@ Railway Hobby supports persistent volumes but requires an HTTPS email provider. 
 
 ## Provisioning checkpoint
 
-Cloud resources await explicit billing approval and an authorized Render workspace. Use Render **New > Blueprint**, connect GirishmaSajjarao/Shopora on main, and review the single paid service and disk. The owner must supply the variables marked `sync: false` in Render's protected setup form. Render generates the JWT secret. Set a workspace spend limit for build pipeline overages if needed. [Production environment](PRODUCTION_ENVIRONMENT.md) ? [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+The paid option requires explicit billing approval. Use Render **New > Blueprint**, connect GirishmaSajjarao/Shopora on main, select render-paid.yaml as the Blueprint path, and review the paid service and disk. The owner must supply the variables marked `sync: false` in Render's protected setup form. Render generates the JWT secret. Set a workspace spend limit for build pipeline overages if needed. [Production environment](PRODUCTION_ENVIRONMENT.md) ? [Render Blueprint reference](https://render.com/docs/blueprint-spec)
 
 After provisioning, wait for `/api/ready` at the HTTPS domain Render assigns. Verify outbound SMTP on 587 and complete one synthetic customer registration, then verify administrator login, checkout records, bounded Gemini calls, Quality Lab and its reports. Verify persistence across an approved redeploy. Use the Render URL as the full-stack site once those checks pass. For an optional connection from GitHub Pages, add the Pages origin to the backend CORS list, set the GitHub Actions variable `SHOPORA_API_ORIGIN` to the actual Render origin, and rerun Pages.
 

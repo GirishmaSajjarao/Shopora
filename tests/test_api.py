@@ -123,3 +123,47 @@ def test_catalogue_image_assets():
     response = c.get('/api/products')
     assert response.status_code == 200
     assert not audit(response.json())
+
+
+def test_https_otp_providers(monkeypatch):
+    from contextlib import nullcontext
+    import json
+    from urllib.error import URLError
+
+    import pytest
+    from fastapi import HTTPException
+    import main
+
+    requests = []
+
+    def accept(request, timeout):
+        requests.append(request)
+        assert timeout == 10
+        return nullcontext()
+
+    monkeypatch.setattr(main.urllib.request, 'urlopen', accept)
+    monkeypatch.setenv('EMAIL_FROM', 'sender@example.test')
+    monkeypatch.setenv('RESEND_API_KEY', 'synthetic-resend')
+    monkeypatch.setenv('BREVO_API_KEY', 'synthetic-brevo')
+    for provider, url, header, recipients, text_key in [
+        ('resend', 'https://api.resend.com/emails', ('Authorization', 'Bearer synthetic-resend'),
+         ['recipient@example.test'], 'text'),
+        ('brevo', 'https://api.brevo.com/v3/smtp/email', ('Api-key', 'synthetic-brevo'),
+         [{'email': 'recipient@example.test'}], 'textContent'),
+    ]:
+        monkeypatch.setattr(main, 'EMAIL_PROVIDER', provider)
+        main.send_code('recipient@example.test', '123456')
+        request = requests[-1]
+        payload = json.loads(request.data)
+        assert request.full_url == url and request.method == 'POST'
+        assert request.get_header(header[0]) == header[1]
+        assert payload['to'] == recipients and '123456' in payload[text_key]
+
+    def reject(request, timeout):
+        raise URLError('synthetic-brevo detail containing 123456')
+
+    monkeypatch.setattr(main.urllib.request, 'urlopen', reject)
+    with pytest.raises(HTTPException) as error:
+        main.send_code('recipient@example.test', '123456')
+    assert error.value.status_code == 503
+    assert '123456' not in error.value.detail and 'synthetic-brevo' not in error.value.detail

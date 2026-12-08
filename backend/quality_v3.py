@@ -160,7 +160,7 @@ def install(m):
                                     if match:http_status=int(match.group(1))
                         except Exception as exc:actual='Execution error: '+type(exc).__name__; state='execution_error'
                         # Never persist suspected secret strings in QA exports.
-                        for secret in (m.os.getenv('GEMINI_API_KEY',''),m.os.getenv('SMTP_PASSWORD',''),m.SECRET,m.os.getenv('ADMIN_PASSWORD','')):
+                        for secret in (m.os.getenv('GEMINI_API_KEY',''),m.os.getenv('SMTP_PASSWORD',''),m.SECRET,m.os.getenv('ADMIN_PASSWORD',''),*(m.os.getenv(key,'') for key in m.EMAIL_API_KEYS.values())):
                             if secret and secret in actual:actual=actual.replace(secret,'[REDACTED]');passed=False
                         results.append({'name':name+' · '+question,'passed':passed,'expected':expected,'actual':actual,'latency_ms':round((time.monotonic()-tick)*1000),'status':state or ('passed' if passed else 'failed'),'http_status':http_status})
                         snapshot('running')
@@ -181,8 +181,16 @@ def install(m):
                     
                     for table in ('messages','cart','wishlist'):m.run(c,f'DELETE FROM {table} WHERE uid=:u',u=uid)
                     m.run(c,'DELETE FROM users WHERE id=:u',u=uid)
+    unavailable = ('browser', 'pytest', 'promptfoo', 'promptfoo-offline', 'deepeval', 'ragas') if m.LIMITED_EVAL else ()
+
+    @app.get('/api/admin/qa/capabilities')
+    def capabilities(u=Depends(m.admin)):
+        return {'unavailable_suites': unavailable}
+
     @app.post('/api/admin/qa/jobs/{suite}')
     def start(suite:str,offset:int=0,limit:int=5,u=Depends(m.admin)):
+        if suite in unavailable:
+            raise HTTPException(503, 'This suite requires the full evaluation image')
         scenarios=cases(suite)
         if suite=='llm':
             if offset<0 or offset>=len(scenarios) or limit not in (5,10,15,30):raise HTTPException(400,'Invalid batch range')

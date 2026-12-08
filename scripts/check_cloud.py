@@ -80,13 +80,22 @@ def verify_suite(suite, token):
 
 
 def main():
-    with TemporaryDirectory(prefix='shopora-cloud-smoke-') as folder:
-        env = dict(os.environ, PORT=PORT, DATABASE_URL='sqlite:///'+str(Path(folder)/'test.db'),
+    limited = os.getenv('SHOPORA_LIMITED_EVAL') == '1'
+    with TemporaryDirectory(prefix='shopora-cloud-smoke-', dir='/tmp' if limited else '/data') as folder:
+        env = dict(os.environ, PORT=PORT, ALLOW_EPHEMERAL_DB='1' if limited else '0', DATABASE_URL='sqlite:///'+str(Path(folder)/'test.db'),
                    MOCK_MODE='true', EMAIL_VERIFICATION_REQUIRED='true',
                    ADMIN_EMAIL=ADMIN['email'], ADMIN_PASSWORD=ADMIN['password'],
                    JWT_SECRET=secrets.token_urlsafe(32),
-                   SMTP_USER='otp@example.invalid', SMTP_PASSWORD='disabled-test-provider')
+                   EMAIL_PROVIDER='resend', EMAIL_FROM='otp@example.invalid',
+                   RESEND_API_KEY='offline-test-only')
+        wrong_mode = dict(env, ALLOW_EPHEMERAL_DB='0' if limited else '1')
+        failure = subprocess.run([sys.executable, '-c', 'import main'], env=wrong_mode,
+                                 capture_output=True, text=True, timeout=30)
+        assert failure.returncode and 'DATABASE_URL must point to a writable SQLite file' in failure.stderr
         with service(env):
+            assert request('/api/health') == {
+                'status': 'ok', 'mock_mode': True, 'ephemeral_database': limited}
+            assert request('/api/ready') == {'status': 'ready'}
             assert b'Shopora' in request('/')
             assert request('/assets/deployment.json')['mode']=='local'
             assert request('/assets/hero.webp').startswith(b'RIFF')
@@ -95,10 +104,18 @@ def main():
             request('/api/admin/qa', status=401)
             request('/api/admin/qa/jobs/browser', {}, status=401)
             token = request('/api/login', ADMIN)['token']
-            verify_suite('api', token)
-            verify_suite('pytest', token)
-            verify_suite('promptfoo-offline', token)
-            run_id = verify_suite('browser', token)
+            request('/api/admin/qa/capabilities', status=401)
+            unavailable = request('/api/admin/qa/capabilities', token=token)['unavailable_suites']
+            run_id = verify_suite('api', token)
+            if limited:
+                assert set(unavailable) == {'browser', 'pytest', 'promptfoo', 'promptfoo-offline', 'deepeval', 'ragas'}
+                for suite in unavailable:
+                    request(f'/api/admin/qa/jobs/{suite}', {}, token, status=503)
+            else:
+                assert unavailable == []
+                verify_suite('pytest', token)
+                verify_suite('promptfoo-offline', token)
+                run_id = verify_suite('browser', token)
             for extension, magic in [('pdf',b'%PDF'),('csv',b'\xef\xbb\xbf'),('xlsx',b'PK')]:
                 assert request(f'/api/admin/qa/{run_id}/export/{extension}', token=token).startswith(magic)
         with service(env):

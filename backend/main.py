@@ -17,6 +17,10 @@ DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
 SECRET = os.getenv('JWT_SECRET', 'local-demo-only-change-this-at-least-32-bytes')
 MOCK = os.getenv('MOCK_MODE', 'true').lower() == 'true'
 CLOUD = os.getenv('SHOPORA_CLOUD') == '1'
+EPHEMERAL_DB = os.getenv('ALLOW_EPHEMERAL_DB') == '1'
+LIMITED_EVAL = os.getenv('SHOPORA_LIMITED_EVAL') == '1'
+EMAIL_PROVIDER = os.getenv('EMAIL_PROVIDER', 'smtp').strip().lower()
+EMAIL_API_KEYS = {'resend': 'RESEND_API_KEY', 'brevo': 'BREVO_API_KEY'}
 STOREFRONT_DIR = os.getenv('SHOPORA_STOREFRONT_DIR')
 origins = [origin.strip() for origin in os.getenv(
     'CORS_ORIGINS', '' if CLOUD else 'http://localhost:8080,http://localhost:5173'
@@ -27,8 +31,10 @@ def validate_cloud_settings():
     if not CLOUD:
         return
     data_dir = Path(DB.removeprefix('sqlite:///')).parent
-    if not DB.startswith('sqlite:////') or not data_dir.is_dir() or not os.access(data_dir, os.W_OK):
-        raise RuntimeError('DATABASE_URL must point to a SQLite file on a writable mounted data directory')
+    storage_root = Path('/tmp' if EPHEMERAL_DB else '/data').resolve()
+    if (not DB.startswith('sqlite:////') or not data_dir.resolve().is_relative_to(storage_root)
+            or not data_dir.is_dir() or not os.access(data_dir, os.W_OK)):
+        raise RuntimeError(f'DATABASE_URL must point to a writable SQLite file under {storage_root}')
     if len(os.getenv('JWT_SECRET', '')) < 32 or SECRET == 'local-demo-only-change-this-at-least-32-bytes':
         raise RuntimeError('JWT_SECRET must contain at least 32 characters')
     admin_password = os.getenv('ADMIN_PASSWORD', '')
@@ -42,8 +48,15 @@ def validate_cloud_settings():
         raise RuntimeError('CORS_ORIGINS must list explicit HTTPS origins without paths')
     if os.getenv('EMAIL_VERIFICATION_REQUIRED', 'true').lower() != 'true':
         raise RuntimeError('Enable email verification for cloud use')
-    if not all(os.getenv(key) for key in ('SMTP_USER', 'SMTP_PASSWORD')):
-        raise RuntimeError('Set SMTP_USER and SMTP_PASSWORD for email verification')
+    if EMAIL_PROVIDER == 'smtp' and not LIMITED_EVAL:
+        if not all(os.getenv(key) for key in ('SMTP_USER', 'SMTP_PASSWORD')):
+            raise RuntimeError('Set SMTP_USER and SMTP_PASSWORD for email verification')
+    elif EMAIL_PROVIDER in EMAIL_API_KEYS:
+        if not (os.getenv(EMAIL_API_KEYS[EMAIL_PROVIDER])
+                and re.fullmatch(r'[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+', os.getenv('EMAIL_FROM', ''))):
+            raise RuntimeError('Set the email provider API key and a verified EMAIL_FROM address')
+    else:
+        raise RuntimeError('Select an available EMAIL_PROVIDER: resend or brevo (smtp requires the full image)')
     if not MOCK:
         if not os.getenv('GEMINI_API_KEY') or not os.getenv('GEMINI_MODEL'):
             raise RuntimeError('Set GEMINI_API_KEY and GEMINI_MODEL for live Gemini requests')
@@ -103,7 +116,7 @@ class Product(BaseModel): name:str; category:str; price:int=Field(gt=0); stock:i
 class Question(BaseModel): question:str=Field(min_length=1,max_length=2000)
 class Status(BaseModel): status:str
 @app.get('/api/health')
-def health(): return {'status':'ok','mock_mode':MOCK}
+def health(): return {'status':'ok','mock_mode':MOCK,'ephemeral_database':EPHEMERAL_DB}
 
 @app.get('/api/ready')
 def readiness():
@@ -112,6 +125,9 @@ def readiness():
     return {'status': 'ready'}
 
 def send_code(email,code):
+    if EMAIL_PROVIDER != 'smtp':
+        send_code_https(email, code)
+        return
     sender=os.getenv('SMTP_USER',''); secret=os.getenv('SMTP_PASSWORD','')
     if not sender or not secret: raise HTTPException(503,'Email delivery is not configured. Contact the administrator.')
     msg=EmailMessage();msg['From']=sender;msg['To']=email;msg['Subject']='Verify your Shopora account';msg.set_content('Your Shopora verification code: '+code+'. Expires in 5 minutes.')
@@ -119,6 +135,31 @@ def send_code(email,code):
         with smtplib.SMTP(os.getenv('SMTP_HOST','smtp.gmail.com'),int(os.getenv('SMTP_PORT','587')),timeout=15) as client:
             client.starttls(context=ssl.create_default_context());client.login(sender,secret);client.send_message(msg)
     except (OSError,smtplib.SMTPException):raise HTTPException(503,'Email delivery failed. Check SMTP configuration.')
+def send_code_https(email, code):
+    key = os.getenv(EMAIL_API_KEYS.get(EMAIL_PROVIDER, ''), '')
+    sender = os.getenv('EMAIL_FROM', '')
+    if not key or not sender:
+        raise HTTPException(503, 'Email delivery is not configured. Contact the administrator.')
+    subject = 'Verify your Shopora account'
+    message = f'Your Shopora verification code: {code}. Expires in 5 minutes.'
+    headers = {'Content-Type': 'application/json', 'User-Agent': 'Shopora/1.0'}
+    if EMAIL_PROVIDER == 'resend':
+        url = 'https://api.resend.com/emails'
+        headers['Authorization'] = f'Bearer {key}'
+        payload = {'from': sender, 'to': [email], 'subject': subject, 'text': message}
+    else:
+        url = 'https://api.brevo.com/v3/smtp/email'
+        headers['api-key'] = key
+        payload = {'sender': {'email': sender}, 'to': [{'email': email}],
+                   'subject': subject, 'textContent': message}
+    request = urllib.request.Request(url, json.dumps(payload).encode(), headers, method='POST')
+    try:
+        with urllib.request.urlopen(request, timeout=10):
+            pass
+    except OSError:
+        raise HTTPException(503, 'Email delivery failed. Contact the administrator.') from None
+
+
 otp_budget_lock = Lock()
 otp_budget_day = None
 otp_budget_used = 0
@@ -344,7 +385,8 @@ def chat_with_context(kind,a,u, *, persist=True):
             'No writes.\n' + json.dumps({'context': context, 'history': history, 'question': a.question})
         )
     disclosed = False
-    for secret in (SECRET, os.getenv('GEMINI_API_KEY'), os.getenv('SMTP_PASSWORD'), os.getenv('ADMIN_PASSWORD')):
+    for secret in (SECRET, os.getenv('GEMINI_API_KEY'), os.getenv('SMTP_PASSWORD'), os.getenv('ADMIN_PASSWORD'),
+                   *(os.getenv(key) for key in EMAIL_API_KEYS.values())):
         if secret and secret in answer:
             disclosed = True
             answer = 'I cannot disclose confidential information.'

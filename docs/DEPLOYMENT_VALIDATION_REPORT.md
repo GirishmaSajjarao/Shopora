@@ -32,3 +32,7 @@ The public Pages and Offline tests workflow conclusions are recorded in the repo
 The release includes the Render Blueprint, Docker stages and build allowlist, application guards, packaged smoke verifier, CI and deployment documents. The existing Pages and Offline tests workflows provide the hosted CI results. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions)
 
 The owner needs to approve the estimated plan and authorize the Render workspace before applying the Blueprint and entering secrets. The public full-stack URL will be verified after Render assigns it. [Cloud deployment](CLOUD_DEPLOYMENT.md) ? [Production variables](PRODUCTION_ENVIRONMENT.md)
+
+## Render Free revision
+
+The existing Free service was configured with a database path under /data, which requires a disk. The Free profile explicitly uses /tmp and HTTPS email delivery. Earlier full-image measurements and results above refer to the paid profile. The Free image omits the dependencies used by the heaviest suites and is tested separately under 512 MiB and 0.1 CPU in GitHub Actions. The hosted smoke requires the service owner to apply the dashboard variables and verify an OTP sender. See the [Render Free runbook](RENDER_FREE_DEPLOYMENT.md) and [Offline tests results](https://github.com/GirishmaSajjarao/Shopora/actions/workflows/ci.yml).

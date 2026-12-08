@@ -53,3 +53,9 @@ jobs:
           docker run --rm --network none --cpus 1 --memory 2g \
             --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
             shopora-ci-cloud python /workspace/scripts/check_cloud.py
+      - name: Build and exercise the Render Free image
+        run: |
+          docker build --target cloud --build-arg SHOPORA_IMAGE_PROFILE=lite -f backend/Dockerfile -t shopora-ci-free .
+          docker run --rm --network none --cpus 0.1 --memory 512m \
+            --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            shopora-ci-free python /workspace/scripts/check_cloud.py
