@@ -47,3 +47,9 @@ jobs:
           docker run --rm --network none \
             --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
             shopora-ci-backend python /workspace/scripts/test_pages_preview.py
+      - name: Build and exercise the single-origin cloud image
+        run: |
+          docker build --target cloud -f backend/Dockerfile -t shopora-ci-cloud .
+          docker run --rm --network none --cpus 1 --memory 2g \
+            --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            shopora-ci-cloud python /workspace/scripts/check_cloud.py

@@ -1,6 +1,9 @@
 services:
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: runtime
     env_file: ${SHOPORA_ENV_FILE:-.env}
     environment:
       DATABASE_URL: sqlite:////data/shopora.db

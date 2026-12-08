@@ -92,3 +92,7 @@ Version history is in [docs/versions](docs/versions/). Local SQLite backup snaps
 [Shopora on GitHub Pages](https://girishmasajjarao.github.io/Shopora/) uses the same storefront and ships a catalogue exported from a disposable demo database. The public preview supports browsing, search, product galleries, comparisons, a local wishlist and a local demo cart. Accounts, checkout, AI and administration become available after a real HTTPS backend is configured and ready.
 
 [GitHub Pages deployment](docs/GITHUB_PAGES_DEPLOYMENT.md) ? [Cloud backend deployment](docs/CLOUD_DEPLOYMENT.md) ? [Deployment validation](docs/DEPLOYMENT_VALIDATION_REPORT.md)
+
+## Full-stack cloud service
+
+The Render Blueprint builds the complete storefront and backend in one container. Provisioning awaits an authorized workspace and plan approval. The public GitHub Pages site remains a portfolio preview. [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)

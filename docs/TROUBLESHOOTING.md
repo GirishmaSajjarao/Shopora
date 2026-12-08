@@ -10,3 +10,7 @@ If Docker reports a Windows paging-file error while invoking its registry creden
 ## VS Code dependencies
 
 From the shopora folder, run docker compose build backend, then open that folder in VS Code and choose Dev Containers: Reopen in Container. The supplied .devcontainer configuration uses the built backend image with Python 3.12 and the real framework dependencies. It starts a separate editor container and leaves the Compose database volume out of the editor container.
+
+## Render
+
+Read the service deploy logs first. For startup failures, verify the writable /data mount and required secrets. For OTP delivery failures, verify the Gmail app password and SMTP 587 egress from the paid instance. For browser QA failures, confirm Chromium is installed in the cloud image and the service responds on PORT from inside the container. [Cloud configuration](PRODUCTION_ENVIRONMENT.md)

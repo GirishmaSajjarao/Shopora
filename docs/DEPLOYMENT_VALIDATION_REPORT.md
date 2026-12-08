@@ -13,3 +13,22 @@ The corrected package uses document-relative HTML and JavaScript assets, stylesh
 - The generated catalogue contained 308 seeded products. Chromium loaded the Pages artifact under /Shopora/ on desktop and mobile and passed catalogue, image, gallery, wishlist, cart and unavailable-assistant checks. There were no API calls or failed resources in preview.
 
 The public Pages and Offline tests workflow conclusions are recorded in the repository Actions history. [Pages workflow](https://github.com/GirishmaSajjarao/Shopora/actions/workflows/static.yml) ? [Offline tests](https://github.com/GirishmaSajjarao/Shopora/actions/workflows/ci.yml)
+
+## Single-origin cloud readiness
+
+| Item | Observed status |
+| --- | --- |
+| Provider and plan | Render Blueprint prepared for one 1c-2g service, 1 GB disk, estimated USD 25.25/month before extras |
+| Public frontend | https://girishmasajjarao.github.io/Shopora/ portfolio preview |
+| Public full-stack URL and database | Hosting authorization pending. No provider URL or cloud disk has been created. |
+| Cloud packaging | Local Linux amd64 image builds at about 3.36 GB reported size. Two passing resource-capped smoke runs measured 433?689 MiB peak container memory. The Blueprint passed Render?s published JSON Schema. |
+| Application and data | Disposable cloud image served storefront, 308 products across 15 departments, assets, readiness and protected administrative routes. Reports remained available after restarting the service with the same disposable database. |
+| Authentication and OTP | Synthetic administrator and customer login and authorization exercised. OTP delivery from the hosting provider awaits secure provisioning. |
+| Quality Lab | 25 API, 6 Pytest, 6 offline Promptfoo and 12 Playwright cases passed through the cloud image. PDF, CSV, Excel and JSON downloads passed with an administrator token. |
+| Live Gemini, RAG and model judges | Code and dependencies are retained. Genuine hosted customer/admin responses, DeepEval and Ragas were blocked on cloud provisioning and a provider key. |
+| Local regression | Local Docker build and nine workspace checks passed. The first constrained smoke hit an HTTP polling timeout. The subsequent full smoke passed. |
+| Security | Cloud startup validates secrets and data path, requires OTP, and limits email and live AI requests. All tests used temporary data. |
+
+The release includes the Render Blueprint, Docker stages and build allowlist, application guards, packaged smoke verifier, CI and deployment documents. The existing Pages and Offline tests workflows provide the hosted CI results. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions)
+
+The owner needs to approve the estimated plan and authorize the Render workspace before applying the Blueprint and entering secrets. The public full-stack URL will be verified after Render assigns it. [Cloud deployment](CLOUD_DEPLOYMENT.md) ? [Production variables](PRODUCTION_ENVIRONMENT.md)

@@ -3,7 +3,8 @@ import os,time
 from playwright.sync_api import sync_playwright, expect
 NAMES=['Storefront loads','Search finds laptop','Category filter','Product details','Guest cart prompts login','Invalid login rejected','Customer login','Customer profile','Wishlist add/view','Cart add/view','Customer logout','Admin login and Quality Lab']
 def run_browser(m, identities, emit):
-    url=os.getenv('SHOPORA_BROWSER_URL','http://frontend')
+    default_url = 'http://127.0.0.1:' + os.getenv('PORT', '8000') if os.getenv('SHOPORA_STOREFRONT_DIR') else 'http://frontend'
+    url=os.getenv('SHOPORA_BROWSER_URL',default_url)
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server'])
         ctx=browser.new_context(viewport={'width':1440,'height':900}); page=ctx.new_page();page.set_default_timeout(10000)

@@ -1,13 +1,25 @@
-# Cloud backend deployment
+# Shopora cloud deployment
 
-Shopora uses FastAPI with SQLite and runs Chromium and the evaluation frameworks in the backend image. A hosted deployment needs a single writable SQLite disk and a single Uvicorn worker. The container listens on the platform's `PORT`, with 8000 as the local default. The health check should use `/api/ready`.
+The planned full-stack service is a single Render Docker Web Service. The cloud image serves the existing storefront and FastAPI from one HTTPS origin. A mounted SQLite disk retains accounts, orders and QA reports. GitHub Pages remains available as a separate portfolio preview.
 
-1. In Render, connect the Shopora repository and create a Docker Web Service from `main`. Set the root directory to `backend`, Dockerfile to `./Dockerfile`, and health check path to `/api/ready`.
-2. If you approve a plan that supports a persistent disk, mount it at `/data` and ensure the container's `shopora` user can write there. Choose a single instance. An ephemeral disk is unsuitable for persistent accounts, orders, and QA history. [Render persistent disks](https://render.com/docs/disks)
-3. Set `SHOPORA_CLOUD=1`, `DATABASE_URL=sqlite:////data/shopora.db`, and `CORS_ORIGINS=https://girishmasajjarao.github.io`. Set a new JWT secret of at least 32 characters, an administrator email, and a unique administrator password of at least 12 characters in the hosting dashboard.
-4. Enable email verification and configure SMTP credentials. Confirm SMTP egress from the selected service before testing OTP. Configure the Gemini model, key, pacing, and a bounded request budget before enabling live AI.
-5. Deploy and verify the HTTPS readiness endpoint, browser CORS, registration and OTP delivery, administrator access, shopping, and the intended AI provider. Set the GitHub repository Actions variable `SHOPORA_API_ORIGIN` to the observed HTTPS service origin. Rerun Pages and verify the live frontend against it.
+| Setting | Planned value |
+| --- | --- |
+| Repository and branch | GirishmaSajjarao/Shopora, main |
+| Blueprint | render.yaml at the repository root |
+| Build context and Dockerfile | Repository root and backend/Dockerfile |
+| Runtime | One Uvicorn process with Python 3.12, Node.js 22, Chromium, and the existing evaluation dependencies |
+| Compute | Render 1c-2g, a starting point of one CPU and 2 GB RAM |
+| Disk and health | 1 GB disk at /data, health check at /api/ready |
+| Cost | USD 25 per month compute plus USD 0.25 per month for the disk, before tax, excess usage, and Gemini charges |
 
-SQLite seeds demo products on first start. Use the documented SQLite backup and restore procedure for an existing deployment. Avoid copying a live WAL database or committing any snapshots. [Deployment and backups](DEPLOYMENT_GUIDE.md)
+The estimate uses published rates. Monitor memory during genuine DeepEval and Ragas batches before deciding whether a larger instance is needed. [Render pricing](https://render.com/pricing?sid=14a59a34-8dc1-4289-be9b-09894852e93b) ? [Compute plans](https://render.com/docs/compute-plans)
 
-The public storefront uses preview mode until a healthy backend origin is configured. Render account setup and persistent storage require the owner's authorization. [Render Web Services](https://render.com/docs/web-services)
+Railway Hobby supports persistent volumes but requires an HTTPS email provider. Railway Pro permits SMTP and starts at USD 20 per month with usage-based overages, so the total depends on actual runtime consumption. Render's free web service lacks persistent disks and blocks Gmail SMTP. Cloud Run's default writable filesystem is ephemeral. A Cloud Run deployment would require a different persistence design and explicit handling of background evaluation jobs. Render preserves the SQLite and Gmail architecture with a predictable baseline. [Railway pricing](https://docs.railway.com/pricing/plans) ? [Railway SMTP](https://docs.railway.com/networking/outbound-networking) ? [Render free limits](https://render.com/docs/free) ? [Cloud Run runtime contract](https://docs.cloud.google.com/run/docs/container-contract)
+
+## Provisioning checkpoint
+
+Cloud resources await explicit billing approval and an authorized Render workspace. Use Render **New > Blueprint**, connect GirishmaSajjarao/Shopora on main, and review the single paid service and disk. The owner must supply the variables marked `sync: false` in Render's protected setup form. Render generates the JWT secret. Set a workspace spend limit for build pipeline overages if needed. [Production environment](PRODUCTION_ENVIRONMENT.md) ? [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+
+After provisioning, wait for `/api/ready` at the HTTPS domain Render assigns. Verify outbound SMTP on 587 and complete one synthetic customer registration, then verify administrator login, checkout records, bounded Gemini calls, Quality Lab and its reports. Verify persistence across an approved redeploy. Use the Render URL as the full-stack site once those checks pass. For an optional connection from GitHub Pages, add the Pages origin to the backend CORS list, set the GitHub Actions variable `SHOPORA_API_ORIGIN` to the actual Render origin, and rerun Pages.
+
+Render documents a 120-minute build limit and a 16 GB build disk limit. The service needs a single instance because it uses SQLite and an in-process evaluator. Evaluation jobs return a job ID and are polled by the browser. Redeploys can interrupt running jobs. [Build limits](https://render.com/docs/build-pipeline) ? [Web services](https://render.com/docs/web-services)

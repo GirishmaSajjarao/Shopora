@@ -1,5 +1,5 @@
 from collections import OrderedDict
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 import smtplib, ssl, io, csv, os, json, hashlib, secrets, hmac, re, urllib.request, urllib.error, time
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
@@ -11,37 +11,50 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
 SECRET = os.getenv('JWT_SECRET', 'local-demo-only-change-this-at-least-32-bytes')
 MOCK = os.getenv('MOCK_MODE', 'true').lower() == 'true'
+CLOUD = os.getenv('SHOPORA_CLOUD') == '1'
+STOREFRONT_DIR = os.getenv('SHOPORA_STOREFRONT_DIR')
+origins = [origin.strip() for origin in os.getenv(
+    'CORS_ORIGINS', '' if CLOUD else 'http://localhost:8080,http://localhost:5173'
+).split(',') if origin.strip()]
 
 
 def validate_cloud_settings():
-    if os.getenv('SHOPORA_CLOUD') != '1':
+    if not CLOUD:
         return
-    if not DB.startswith('sqlite:////') or not Path(DB.removeprefix('sqlite:///')).parent.is_dir():
-        raise RuntimeError('DATABASE_URL must point to a SQLite file on the mounted data directory')
-    if len(os.getenv('JWT_SECRET', '')) < 32:
+    data_dir = Path(DB.removeprefix('sqlite:///')).parent
+    if not DB.startswith('sqlite:////') or not data_dir.is_dir() or not os.access(data_dir, os.W_OK):
+        raise RuntimeError('DATABASE_URL must point to a SQLite file on a writable mounted data directory')
+    if len(os.getenv('JWT_SECRET', '')) < 32 or SECRET == 'local-demo-only-change-this-at-least-32-bytes':
         raise RuntimeError('JWT_SECRET must contain at least 32 characters')
-    if not os.getenv('ADMIN_EMAIL') or len(os.getenv('ADMIN_PASSWORD', '')) < 12:
+    admin_password = os.getenv('ADMIN_PASSWORD', '')
+    if not os.getenv('ADMIN_EMAIL') or len(admin_password) < 12 or admin_password == 'ShoporaDemo123!':
         raise RuntimeError('Set ADMIN_EMAIL and an ADMIN_PASSWORD of at least 12 characters')
-    origins = [urlsplit(origin.strip()) for origin in os.getenv('CORS_ORIGINS', '').split(',')]
-    if any(url.scheme != 'https' or not url.hostname or url.username or url.path or url.query or url.fragment
-           for url in origins):
-        raise RuntimeError('CORS_ORIGINS must list explicit HTTPS origins without paths')
-    if os.getenv('EMAIL_VERIFICATION_REQUIRED', 'true').lower() == 'true' and not all(
-        os.getenv(key) for key in ('SMTP_USER', 'SMTP_PASSWORD')
+    parsed_origins = [urlsplit(origin) for origin in origins]
+    if (not STOREFRONT_DIR and not parsed_origins) or any(
+        url.scheme != 'https' or not url.hostname or url.username or url.path or url.query or url.fragment
+        for url in parsed_origins
     ):
+        raise RuntimeError('CORS_ORIGINS must list explicit HTTPS origins without paths')
+    if os.getenv('EMAIL_VERIFICATION_REQUIRED', 'true').lower() != 'true':
+        raise RuntimeError('Enable email verification for cloud use')
+    if not all(os.getenv(key) for key in ('SMTP_USER', 'SMTP_PASSWORD')):
         raise RuntimeError('Set SMTP_USER and SMTP_PASSWORD for email verification')
-    if not MOCK and not os.getenv('GEMINI_API_KEY'):
-        raise RuntimeError('Set GEMINI_API_KEY for live Gemini requests')
+    if not MOCK:
+        if not os.getenv('GEMINI_API_KEY') or not os.getenv('GEMINI_MODEL'):
+            raise RuntimeError('Set GEMINI_API_KEY and GEMINI_MODEL for live Gemini requests')
+        raw_budget = os.getenv('GEMINI_DAILY_REQUEST_BUDGET', '')
+        if not re.fullmatch(r'[1-9][0-9]{0,8}', raw_budget):
+            raise RuntimeError('Set a positive GEMINI_DAILY_REQUEST_BUDGET for cloud use')
 
 
 validate_cloud_settings()
 engine = create_engine(DB, connect_args={'check_same_thread':False,'timeout':15})
 app = FastAPI(title='Shopora API')
-origins = [origin.strip() for origin in os.getenv('CORS_ORIGINS', 'http://localhost:8080,http://localhost:5173').split(',') if origin.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=['GET','POST','PUT'], allow_headers=['Authorization','Content-Type'])
 
@@ -51,6 +64,7 @@ async def safety_headers(request, call_next):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'same-origin'
     response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Content-Security-Policy'] = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     if request.url.path.startswith('/api/') and request.url.path not in ('/api/products', '/api/health', '/api/ready'):
         response.headers['Cache-Control'] = 'no-store'
     return response
@@ -105,9 +119,28 @@ def send_code(email,code):
         with smtplib.SMTP(os.getenv('SMTP_HOST','smtp.gmail.com'),int(os.getenv('SMTP_PORT','587')),timeout=15) as client:
             client.starttls(context=ssl.create_default_context());client.login(sender,secret);client.send_message(msg)
     except (OSError,smtplib.SMTPException):raise HTTPException(503,'Email delivery failed. Check SMTP configuration.')
+otp_budget_lock = Lock()
+otp_budget_day = None
+otp_budget_used = 0
+
+
+def reserve_otp_delivery():
+    global otp_budget_day, otp_budget_used
+    if not CLOUD:
+        return
+    today = datetime.now(timezone.utc).date()
+    with otp_budget_lock:
+        if otp_budget_day != today:
+            otp_budget_day, otp_budget_used = today, 0
+        if otp_budget_used >= 100:
+            raise HTTPException(429, 'Email verification is at its daily limit. Try again tomorrow.')
+        otp_budget_used += 1
+
+
 def issue_code(c,email):
     previous=rows(c,'SELECT sent FROM email_codes WHERE email=:e',e=email)
     if previous and time.time()-previous[0]['sent']<60:raise HTTPException(429,'Wait 60 seconds before requesting another code')
+    reserve_otp_delivery()
     code=f'{secrets.randbelow(1000000):06d}';send_code(email,code)
     run(c,'INSERT OR REPLACE INTO email_codes VALUES(:e,:d,:x,0,:t)',e=email,d=hmac.new(SECRET.encode(),(email+code).encode(),hashlib.sha256).hexdigest(),x=time.time()+300,t=time.time())
 @app.post('/api/register')
@@ -252,9 +285,29 @@ def llm_usage(u=Depends(admin)):
 @app.post('/api/admin/llm-check')
 def check(u=Depends(admin)):
     return {'mode':'mock','message':'Mock mode enabled'} if MOCK else {'mode':'gemini','response':generate('Reply with OK only.')}
+cloud_chat_slots = BoundedSemaphore(2)
+cloud_chat_lock = Lock()
+cloud_chat_windows = OrderedDict()
+
+
 @app.post('/api/chat/{kind}')
 def chat(kind:str,a:Question,u=Depends(user)):
-    return chat_with_context(kind,a,u)[0]
+    if not CLOUD or MOCK:
+        return chat_with_context(kind,a,u)[0]
+    if not cloud_chat_slots.acquire(blocking=False):
+        raise HTTPException(429, 'AI assistant is busy. Try again shortly.', headers={'Retry-After':'10'})
+    try:
+        now = time.monotonic()
+        with cloud_chat_lock:
+            while cloud_chat_windows and next(iter(cloud_chat_windows.values()))[0] <= now:
+                cloud_chat_windows.popitem(last=False)
+            expires, count = cloud_chat_windows.get(u['id'], (now + 60, 0))
+            if count >= 6 or (u['id'] not in cloud_chat_windows and len(cloud_chat_windows) >= 4096):
+                raise HTTPException(429, 'AI assistant request limit reached.', headers={'Retry-After':'60'})
+            cloud_chat_windows[u['id']] = (expires, count + 1)
+        return chat_with_context(kind,a,u)[0]
+    finally:
+        cloud_chat_slots.release()
 
 def chat_with_context(kind,a,u, *, persist=True):
     if kind not in ['customer','admin']:raise HTTPException(404,'Unknown chatbot')
@@ -364,3 +417,6 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
 import sys
 from quality_v3 import install
 install(sys.modules[__name__])
+
+if STOREFRONT_DIR:
+    app.mount('/', StaticFiles(directory=STOREFRONT_DIR, html=True), name='storefront')

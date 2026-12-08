@@ -91,3 +91,22 @@ One combined build attempt failed when Windows could not start Docker's credenti
 Catalogue retrieval uses TF-IDF, a small alias list, and live price and stock filters. Learned embeddings, retrieval benchmarking, broad evaluation coverage, a full storefront redesign, job resumption, persistent provider quotas, and internet-facing hardening remain open. Live SMTP was unverified. The local deployment is suitable for exercising the verified workflows, and broader V10 acceptance remains open.
 
 The environment sample contained credential-shaped values that appeared in an inspection tool result. They were removed from the sample. The active .env was not printed or edited. If the sample values were ever valid, treat them as exposed.
+
+## Single-origin cloud readiness
+
+| Item | Observed status |
+| --- | --- |
+| Provider and plan | Render Blueprint prepared for one 1c-2g service, 1 GB disk, estimated USD 25.25/month before extras |
+| Public frontend | https://girishmasajjarao.github.io/Shopora/ portfolio preview |
+| Public full-stack URL and database | Hosting authorization pending. No provider URL or cloud disk has been created. |
+| Cloud packaging | Local Linux amd64 image builds at about 3.36 GB reported size. Two passing resource-capped smoke runs measured 433?689 MiB peak container memory. The Blueprint passed Render?s published JSON Schema. |
+| Application and data | Disposable cloud image served storefront, 308 products across 15 departments, assets, readiness and protected administrative routes. Reports remained available after restarting the service with the same disposable database. |
+| Authentication and OTP | Synthetic administrator and customer login and authorization exercised. OTP delivery from the hosting provider awaits secure provisioning. |
+| Quality Lab | 25 API, 6 Pytest, 6 offline Promptfoo and 12 Playwright cases passed through the cloud image. PDF, CSV, Excel and JSON downloads passed with an administrator token. |
+| Live Gemini, RAG and model judges | Code and dependencies are retained. Genuine hosted customer/admin responses, DeepEval and Ragas were blocked on cloud provisioning and a provider key. |
+| Local regression | Local Docker build and nine workspace checks passed. The first constrained smoke hit an HTTP polling timeout. The subsequent full smoke passed. |
+| Security | Cloud startup validates secrets and data path, requires OTP, and limits email and live AI requests. All tests used temporary data. |
+
+The release includes the Render Blueprint, Docker stages and build allowlist, application guards, packaged smoke verifier, CI and deployment documents. The existing Pages and Offline tests workflows provide the hosted CI results. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions)
+
+The owner needs to approve the estimated plan and authorize the Render workspace before applying the Blueprint and entering secrets. The public full-stack URL will be verified after Render assigns it. [Cloud deployment](CLOUD_DEPLOYMENT.md) ? [Production variables](PRODUCTION_ENVIRONMENT.md)
