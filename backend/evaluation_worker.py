@@ -216,7 +216,7 @@ def execute(job):
             'duration_ms':round((time.monotonic()-start)*1000), 'checks':checks}
 
 
-def work(engine, job_id=None):
+def work(engine, job_id=None, verify_interruption=False):
     with engine.begin() as c:
         expire(c)
         job = c.execute(text("SELECT * FROM evaluation_jobs WHERE state='queued' AND provider=:provider AND model=:model " +
@@ -225,6 +225,8 @@ def work(engine, job_id=None):
                         {'provider':provider_name(),'model':model_name(),'id':job_id}).mappings().first()
         if not job:
             return False
+        if verify_interruption and (job['metric'],json.loads(job['case_ids']))!=('tool_correctness',['EV-52']):
+            raise SystemExit('Interruption verification requires the dedicated deterministic control')
         day = datetime.now(timezone.utc).date().isoformat()
         limit = int(os.getenv('SHOPORA_EVAL_DAILY_REQUEST_BUDGET', '80'))
         total = 0 if job['metric'] in DETERMINISTIC_METRICS else 8*len(json.loads(job['case_ids']))
@@ -241,6 +243,9 @@ def work(engine, job_id=None):
         c.execute(text("UPDATE evaluation_jobs SET state='running',expires=:expires,"
                        "attempts=attempts+1,claim_id=:claim,error=NULL WHERE id=:id"),
                   {'id':job['id'],'expires':time.time()+TIMEOUT_SECONDS+15,'claim':claim_id})
+    if verify_interruption:
+        print('Deterministic control lease acquired. Waiting for test cancellation.',flush=True)
+        time.sleep(45)
     try:
         proc = subprocess.run([sys.executable, __file__, '--child'], input=json.dumps(dict(job)),
                               text=True, capture_output=True, timeout=TIMEOUT_SECONDS,
@@ -277,10 +282,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--job', help='Only claim the specified validated job ID')
     parser.add_argument('--once', action='store_true', help='Process at most one queued batch')
+    parser.add_argument('--verify-interruption', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.job and (len(args.job) != 32 or any(c not in '0123456789abcdef' for c in args.job)):
         raise SystemExit('Invalid job ID')
+    if args.verify_interruption and (not args.job or os.getenv('GITHUB_ACTIONS')!='true'):
+        raise SystemExit('Interruption verification requires a specific trusted Actions job')
     if args.child:
         payload = json.load(sys.stdin)
         with contextlib.redirect_stdout(sys.stderr):
@@ -292,7 +300,7 @@ if __name__ == '__main__':
             raise SystemExit('The evaluation worker requires a TLS PostgreSQL URL')
         engine = create_engine(url, pool_pre_ping=True, connect_args={'connect_timeout':10,'prepare_threshold':None})
         while True:
-            finished = work(engine,args.job)
+            finished = work(engine,args.job,args.verify_interruption)
             if args.once:
                 break
             if args.job:
