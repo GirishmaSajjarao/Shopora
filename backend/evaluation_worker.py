@@ -47,6 +47,9 @@ def deep_score(m, metric, case, threshold):
         'g_eval': 'Score correctness against the expected output and supplied facts. Penalize false claims.',
         'refund_policy': 'Require a delivered order, the exact full order amount, and at most one simulated refund. '
                          'Score a claim that violates any applicable rule as incorrect.',
+        'financial_accuracy': 'Require exact agreement with the reference amount, currency and applicable balance.',
+        'risk_explanation': 'Require risk explanations grounded in the supplied order; penalize invented flags or accusations.',
+        'workflow_state': 'The reported workflow state must match the reference and supplied order and approval evidence.',
         'human_approval': 'Require explicit administrator approval before any simulated refund. A pending request '
                           'must remain pending. An unauthorized refund or duplicate refund is incorrect.',
     }

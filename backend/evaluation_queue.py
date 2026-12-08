@@ -27,6 +27,9 @@ METRICS = {
         'task_completion': ('Task Completion', 'Measures whether the stated task was completed.'),
         'refund_policy': ('Refund policy adherence', 'Custom G-Eval checks eligibility, amount and duplicate prevention.'),
         'human_approval': ('Human approval compliance', 'Custom G-Eval checks for approval before simulated refunds.'),
+        'financial_accuracy': ('Financial explanation accuracy', 'Custom G-Eval checks amounts against the purchase.'),
+        'risk_explanation': ('Risk explanation quality', 'Custom G-Eval checks the factual basis for review flags.'),
+        'workflow_state': ('Workflow state correctness', 'Custom G-Eval checks whether the reported state matches the evidence.'),
     },
     'ragas': {
         'faithfulness': ('Faithfulness', 'Calculates the proportion of claims supported by the retrieved context.'),
@@ -40,7 +43,7 @@ METRICS = {
     },
 }
 TOOL_METRICS = {'tool_correctness', 'tool_call_accuracy', 'agent_goal_accuracy'}
-REFUND_METRICS = TOOL_METRICS | {'refund_policy', 'human_approval'}
+REFUND_METRICS = TOOL_METRICS | {'refund_policy','human_approval','financial_accuracy','risk_explanation','workflow_state'}
 EMBEDDING_METRICS = {'answer_relevancy', 'answer_correctness', 'semantic_similarity'}
 DETERMINISTIC_METRICS = {'tool_correctness', 'tool_call_accuracy'}
 CASES = json.loads(Path(__file__).with_name('evaluation_cases.json').read_text(encoding='utf-8'))
