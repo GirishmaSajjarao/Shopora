@@ -15,7 +15,7 @@ from refund_policy import retrieve_policy
 
 PaymentMethod = Literal['upi','credit_card','debit_card','net_banking','wallet','cash_on_delivery']
 PaymentOutcome = Literal['success','failed','cancelled','insufficient_funds']
-Reason = Literal['damaged','defective','wrong_item','missing_item','change_of_mind']
+Reason = Literal['damaged','defective','wrong_item','missing_item','change_of_mind','cancel_order']
 LEGACY_POLICY_VERSION = 'shopora-demo-2026-12-09'
 POLICY_VERSION = 'shopora-demo-v2.1'
 POLICY = {'version':POLICY_VERSION, 'default_days':30, 'change_of_mind_days':14,
@@ -190,8 +190,8 @@ def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition=
     if m.rows(c,'SELECT order_id FROM order_returns WHERE order_id=:id AND state IN (\'pending\',\'refunded\')',id=order_id):
         raise HTTPException(409,'An existing return already covers this order')
     days=POLICY['change_of_mind_days'] if reason=='change_of_mind' else POLICY['default_days']
-    delivery=datetime.fromisoformat(order['delivered_at'])
-    if delivery+timedelta(days=days)<now():
+    delivery=datetime.fromisoformat(order['delivered_at']) if not cancelling else None
+    if delivery and delivery+timedelta(days=days)<now():
         raise HTTPException(409,'Return window expired')
     purchased={line['product_id']:line for line in m.rows(c,"SELECT i.*,p.category FROM payment_items i "
                             "LEFT JOIN products p ON p.id=i.product_id WHERE order_id=:id",id=order_id)}
@@ -203,6 +203,8 @@ def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition=
     unique={item.product_id for item in items}
     if len(unique)!=len(items):
         raise HTTPException(422,'List each product only once')
+    if cancelling and (unique!=set(purchased) or any(item.quantity!=purchased[item.product_id]['quantity'] for item in items)):
+        raise HTTPException(409,'Cancellation must cover every original item')
     lines=[]
     for item in sorted(items,key=lambda row:row.product_id):
         saved=purchased.get(item.product_id)
@@ -211,7 +213,7 @@ def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition=
         category=breakdown['lines'][str(item.product_id)]['category'] if breakdown else saved['category']
         if policy_version!=LEGACY_POLICY_VERSION:
             limit=POLICY['category_windows'].get(category,{}).get(reason,days)
-            if delivery+timedelta(days=limit)<now():
+            if delivery and delivery+timedelta(days=limit)<now():
                 raise HTTPException(409,'Category return window expired')
             if reason=='change_of_mind' and condition=='opened':
                 raise HTTPException(409,'Opened items require staff review for change of mind')
@@ -225,7 +227,7 @@ def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition=
         lines.append(line)
     amount=sum(line['amount_minor'] for line in lines)
     shipping=0
-    if (breakdown and reason in ('damaged','defective','wrong_item','missing_item') and
+    if (breakdown and reason in ('damaged','defective','wrong_item','missing_item','cancel_order') and
             len(lines)==len(purchased) and all(line['quantity']==purchased[line['product_id']]['quantity'] for line in lines)):
         shipping=breakdown['shipping']
         amount+=shipping
@@ -326,7 +328,14 @@ def review(m,c,rid,approval,admin):
         m.run(c,'INSERT INTO payment_events VALUES(:tid,:pid,:state,:amount,:stamp)',
               tid=tid,pid=data['payment_id'],state=paid,amount=data['amount_minor'],stamp=stamp)
         state=paid
-        if paid=='REFUNDED':m.run(c,"UPDATE orders SET status='Refunded' WHERE id=:id",id=row['order_id'])
+        if paid=='REFUNDED':
+            status='Cancelled' if data['reason']=='cancel_order' else 'Refunded'
+            m.run(c,'UPDATE orders SET status=:status WHERE id=:id',status=status,id=row['order_id'])
+            if status=='Cancelled':
+                for line in data['lines']:
+                    if m.run(c,'UPDATE products SET stock=stock+:qty WHERE id=:id',
+                             qty=line['quantity'],id=line['product_id']).rowcount!=1:
+                        raise HTTPException(409,'Original inventory is unavailable for cancellation')
     m.run(c,"UPDATE refund_requests SET state=:state,decision=:decision,decision_reason=:reason,"
             "reviewer=:reviewer,reviewed=:stamp,transaction_id=:tid WHERE id=:id",state=state,
           decision=approval.decision,reason=approval.reason,reviewer=admin,stamp=stamp,tid=tid,id=rid)
@@ -402,6 +411,11 @@ def install(m):
     ]
     with m.db() as c:
         for statement in definitions:m.run(c,statement)
+        m.run(c,"""CREATE TABLE IF NOT EXISTS demo_dispatches(
+              order_id INTEGER PRIMARY KEY REFERENCES orders(id),dispatched_at TEXT NOT NULL)""")
+        m.run(c,"""INSERT INTO demo_dispatches(order_id,dispatched_at)
+              SELECT id,created FROM orders WHERE status IN ('Shipped','Out for Delivery','Delivered','Returned')
+              ON CONFLICT(order_id) DO NOTHING""")
 
     @m.app.get('/api/checkout/quote')
     def checkout_quote(u=Depends(m.user),profile:Literal['standard','demo_offer']='standard',

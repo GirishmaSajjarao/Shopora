@@ -1,4 +1,4 @@
-﻿# Shopora V2.1 completion matrix
+# Shopora V2.1 completion matrix
 
 The application uses the existing free Render service, Neon PostgreSQL, Groq, Brevo, and standard GitHub-hosted public runners. Existing V2 releases remain traceable through the baseline and V2 stable tags.
 
@@ -6,7 +6,7 @@ The application uses the existing free Render service, Neon PostgreSQL, Groq, Br
 | --- | --- |
 | 1–5 Project, stable baseline and delivery | Existing catalogue, database, providers and UI retained. V2.1 is developed on its own branch from main. The verified V2 tag remains available. |
 | 6 Agent architecture | Native Groq and Gemini adapters, bounded state machine, typed input, deadlines, provider quotas and persistent sessions. Hosted Groq tool calling verified in V2. |
-| 7 End-to-end agent workflow | Owner-scoped verification, cited policy, deterministic eligibility, risk, exact proposal, authenticated review and simulated ledger. Customer can withdraw pending refund requests. Pre-shipment cancellation of an order is a separate workflow. |
+| 7 End-to-end agent workflow | Owner-scoped verification, cited policy, deterministic eligibility, risk, exact proposal, authenticated review and simulated ledger. Customer can withdraw pending refund requests. Unshipped cancellation uses the same administrator approval and restores inventory on settlement. |
 | 8 Agent tools | Six customer tools. Business-rule functions combine ownership, eligibility, balance, risk and quote validation. Approval and execution remain privileged. No direct SQL interface. |
 | 9 Policy retrieval | Keyword ranking, policy-domain semantic vectors, metadata filtering, versioned citations, conditions, validation and category windows. Corpus and rules are maintained in the repo. No vector database or remote embedding credential is required for policy retrieval. |
 | 10 Payments | Six demo methods, recorded lifecycle events, checkout price preview, owned receipts, idempotency and deterministic failure modes. COD remains a simulated immediate capture. |

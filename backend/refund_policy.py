@@ -27,6 +27,8 @@ CLAUSES = (
      ('coupon voucher promotional markdown sales tax vat allocation', 'how much money price exact outstanding amount')),
     ('approval', (), (), 'Only an administrator can approve the exact proposal. A pending proposal does not move money.',
      ('awaiting authorization human review permission staff decision', 'processing pending approved rejected status')),
+    ('cancellation', ('cancel_order',), (), 'Before dispatch, an administrator-approved cancellation refunds the complete simulated charge including shipping.',
+     ('cancel before shipping withdraw pending order',)),
     ('replacement', ('damaged','defective','wrong_item'), (), 'Replacement is subject to the same eligibility and available stock. Tracking and fulfillment are simulated.',
      ('exchange swap substitute damaged wrong defective product', 'replacement shipment tracking logistics fulfillment')),
     ('duplicate', (), (), 'Previously refunded or replaced quantities cannot be refunded again. Simulated refund receipts have unique transaction IDs.',

@@ -472,6 +472,9 @@ const refundCenter=act(async()=>{
       ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)&&['damaged','defective','wrong_item'].includes(x.reason)?`<form onsubmit="event.preventDefault();addEvidence('${esc(x.id)}',this)"><label>Private evidence (JPEG, PNG or WebP, 1 MiB) <input type="file" name="file" accept="image/jpeg,image/png,image/webp" required></label><button>Add evidence</button></form>`:''}
       ${(x.evidence||[]).map((e,i)=>`<button class="secondary" onclick="getEvidence('${esc(x.id)}','${esc(e.id)}')">Download evidence ${i+1}</button>`).join('')}
       ${x.transaction_id?`<p>Receipt: ${esc(x.transaction_id)}</p>`:''}</article>`).join('')||'<p>No refund requests.</p>'}</section>
+      <section><h2>Cancel before dispatch</h2>
+      ${orders.filter(o=>['Order Placed','Confirmed','Processing'].includes(o.status)&&o.payment_id).map(o=>`<article class="card"><h3>Order #${o.id}</h3><button onclick="requestCancellation(${o.id},this)" data-items="${esc(o.items)}">Request cancellation for approval</button></article>`).join('')||'<p>No undispatched orders available.</p>'}
+      </section>
       <section><h2>Start a refund</h2>
       ${orders.filter(o=>o.status==='Delivered'||o.status==='Returned').map(o=>`<details class="card"><summary>Refund items from order #${o.id}</summary>
       <form onsubmit="event.preventDefault();submitRefund(${o.id},this,event.submitter.value)">
@@ -487,6 +490,12 @@ const refundCenter=act(async()=>{
           <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option></select></label>
           <button>Request replacement</button></form></details>`).join('')}
       ${replacements.map(item=>`<article class="card"><h3>Replacement for order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>${item.reference?`<p>Simulated tracking ${esc(item.reference)}</p>`:''}</article>`).join('')||'<p>No replacement requests.</p>'}</section>`);
+});
+const requestCancellation=act(async(order_id,button)=>{
+    const items=JSON.parse(button.dataset.items).map(item=>({product_id:item.id,quantity:item.qty}));
+    const key=button.dataset.key||crypto.randomUUID();button.dataset.key=key;
+    await api('refunds','POST',{order_id,items,reason:'cancel_order',idempotency_key:key});
+    await refundCenter();
 });
 const submitRefund=act(async(order_id,form,action)=>{
     const data=new FormData(form);
@@ -532,6 +541,12 @@ const askRefundEvidence=act(async(id,version,form)=>{
     await api('admin/refunds/'+id+'/information','POST',{version,note:new FormData(form).get('reason')});
     await adminPage();
 });
+function filterRefunds(){
+    const query=$('refundSearch').value.trim().toLowerCase(), state=$('refundStatus').value;
+    document.querySelectorAll('[data-refund-state]').forEach(card=>{
+        card.hidden=Boolean((state&&card.dataset.refundState!==state)||!card.textContent.toLowerCase().includes(query));
+    });
+}
 function refundChart(title,values,format=String){
     const rows=Object.entries(values).sort((a,b)=>b[1]-a[1]);
     const largest=Math.max(1,...rows.map(row=>row[1]));
@@ -595,7 +610,9 @@ const adminPage=act(async()=>{
           <select aria-label="Update order ${order.id}" onchange="setStatus(${order.id},this.value)"><option disabled selected>Update status</option>
           ${['Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded'].map(status=>`<option>${status}</option>`).join('')}</select></div>`).join('')||'<p>No orders recorded.</p>'}
     </section><section id="admin-returns"><h2>Return requests</h2>
-      ${refunds.map(item=>`<article class="card"><h3>Simulated proposal for order #${item.order_id}</h3>
+      <label>Search refund requests <input id="refundSearch" type="search" oninput="filterRefunds()"></label>
+      <label>Refund status <select id="refundStatus" onchange="filterRefunds()"><option value="">All statuses</option>${[...new Set(refunds.map(item=>item.state))].map(state=>`<option value="${esc(state)}">${esc(state)}</option>`).join('')}</select></label>
+      ${refunds.map(item=>`<article class="card" data-refund-state="${esc(item.state)}"><h3>Simulated proposal for order #${item.order_id}</h3>
       <p>${esc(item.state)} · ${money(item.amount_minor/100)} · ${esc(item.policy)}</p>
       <p>${item.lines.map(line=>`Product #${line.product_id} × ${line.quantity}`).join(', ')}</p>
       ${item.risk_flags.length?`<p>Review factors: ${esc(item.risk_flags.join(', '))}</p>`:''}

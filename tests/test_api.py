@@ -394,3 +394,27 @@ def test_v21_policy_semantics_and_notification_escaping():
                                   'state':'REFUNDED','lines':[{'name':'<bad>','product_id':1,'quantity':2}]})
     assert all(value in payload['htmlContent'] for value in ('ref123','tx123','INR 123.45','&lt;bad&gt;','demonstration'))
     assert '<bad>' not in payload['htmlContent']
+
+
+def test_v21_cancel_unshipped_order_reconciles_and_releases_stock():
+    identity={'email':'v21-cancel@example.test','password':'ShoporaDemo123!'}
+    assert c.post('/api/register',json=identity).status_code==200
+    owner={'Authorization':'Bearer '+c.post('/api/login',json=identity).json()['token']}
+    admin={'Authorization':'Bearer '+c.post('/api/login',json={'email':'admin@shopora.local',
+                                                                'password':'ShoporaDemo123!'}).json()['token']}
+    before=c.get('/api/products').json()[0]['stock']
+    assert c.post('/api/cart',headers=owner,json={'pid':1,'qty':1}).status_code==200
+    payment=c.post('/api/checkout',headers=owner,json={'address':'Demo cancellation address',
+                   'delivery_method':'express','idempotency_key':'v21-cancel-payment'}).json()
+    proposal={'order_id':payment['id'],'items':[{'product_id':1,'quantity':1}],'reason':'cancel_order',
+              'idempotency_key':'v21-cancel-request'}
+    candidate=c.post('/api/refunds',headers=owner,json=proposal).json()
+    assert candidate['amount_minor']==payment['captured_minor']
+    path='/api/admin/refunds/'+candidate['id']
+    approve={'decision':'approve','version':candidate['version'],'reason':'Undispatched order'}
+    assert c.post(path,headers=owner,json=approve).status_code==403
+    result=c.post(path,headers=admin,json=approve).json()
+    assert result['state']=='REFUNDED'
+    assert c.post(path,headers=admin,json=approve).json()==result
+    assert c.get('/api/orders',headers=owner).json()[0]['status']=='Cancelled'
+    assert c.get('/api/products').json()[0]['stock']==before

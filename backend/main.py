@@ -409,6 +409,9 @@ def status(oid:int,s:Status,u=Depends(admin)):
             if not rows(c, 'SELECT id FROM orders WHERE id=:i', i=oid):
                 raise HTTPException(404, 'Not found')
             raise HTTPException(409, 'Use the return review queue to resolve this order')
+        if s.status in ('Shipped','Out for Delivery','Delivered','Returned'):
+            run(c,'INSERT INTO demo_dispatches VALUES(:id,:stamp) ON CONFLICT(order_id) DO NOTHING',
+                id=oid,stamp=commerce_v2.now().isoformat())
         if s.status=='Delivered':
             run(c,'INSERT INTO demo_deliveries VALUES(:id,:stamp) ON CONFLICT(order_id) DO NOTHING',
                 id=oid,stamp=commerce_v2.now().isoformat())
