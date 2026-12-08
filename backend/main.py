@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import mimetypes
 from collections import OrderedDict
 from threading import BoundedSemaphore, Lock
@@ -10,7 +12,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 import jwt
 from typing import Literal
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -101,7 +103,30 @@ if POSTGRES:
     database_identity = f'{engine.url.host}:{engine.url.port or 5432}/{engine.url.database}'
     session_audience = 'shopora-postgres-' + hashlib.sha256(database_identity.encode()).hexdigest()
 
-app = FastAPI(title='Shopora API')
+@asynccontextmanager
+async def lifespan(app):
+    async def recover_notifications():
+        from starlette.concurrency import run_in_threadpool
+        while True:
+            try:
+                await run_in_threadpool(commerce_notices.drain,sys.modules[__name__])
+            except Exception:
+                logging.getLogger(__name__).warning('Commerce notification recovery failed')
+            await asyncio.sleep(90)
+
+    task=None
+    if not MOCK and EMAIL_PROVIDER=='brevo':
+        task=asyncio.create_task(recover_notifications())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title='Shopora API',lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_methods=['GET','POST','PUT'], allow_headers=['Authorization','Content-Type'])
 

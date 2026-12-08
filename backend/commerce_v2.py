@@ -11,16 +11,20 @@ from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from commerce_notices import drain, enqueue
+from refund_policy import retrieve_policy
 
 PaymentMethod = Literal['upi','credit_card','debit_card','net_banking','wallet','cash_on_delivery']
 PaymentOutcome = Literal['success','failed','cancelled','insufficient_funds']
 Reason = Literal['damaged','defective','wrong_item','missing_item','change_of_mind']
-POLICY_VERSION = 'shopora-demo-2026-12-09'
+LEGACY_POLICY_VERSION = 'shopora-demo-2026-12-09'
+POLICY_VERSION = 'shopora-demo-v2.1'
 POLICY = {'version':POLICY_VERSION, 'default_days':30, 'change_of_mind_days':14,
           'restricted_categories':['Beauty','Grocery'], 'currency':'INR',
           'approval':'An administrator must approve this exact proposed simulated refund.',
           'shipping_refundable':False,
-          'express_shipping_rule':'Refunded only on a single eligible full-order fault refund.'}
+          'express_shipping_rule':'Refunded only on a single eligible full-order fault refund.',
+          'category_windows':{'Grocery':{'damaged':7,'defective':7,'wrong_item':7,'missing_item':7}},
+          'condition_rules':{'change_of_mind':'unopened','fault':'condition does not determine eligibility'}}
 
 
 def now():
@@ -36,6 +40,7 @@ class Proposal(BaseModel):
     order_id: int = Field(gt=0)
     items: list[Line] = Field(min_length=1,max_length=20)
     reason: Reason
+    condition: Literal['unknown','unopened','opened'] = 'unknown'
     idempotency_key: str = Field(min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
 
 
@@ -173,7 +178,7 @@ def refundable_amount(unit_minor, purchased, returned, requested):
     return unit_minor*requested
 
 
-def quote(m,c,uid,order_id,items,reason):
+def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition='unknown'):
     found=m.rows(c,"SELECT o.status,d.delivered_at,p.id AS payment_id,p.captured,p.refunded "
                   "FROM orders o JOIN payments p ON p.order_id=o.id LEFT JOIN demo_deliveries d ON d.order_id=o.id "
                   "WHERE o.id=:id AND o.uid=:uid",id=order_id,uid=uid)
@@ -185,7 +190,8 @@ def quote(m,c,uid,order_id,items,reason):
     if m.rows(c,'SELECT order_id FROM order_returns WHERE order_id=:id AND state IN (\'pending\',\'refunded\')',id=order_id):
         raise HTTPException(409,'An existing return already covers this order')
     days=POLICY['change_of_mind_days'] if reason=='change_of_mind' else POLICY['default_days']
-    if datetime.fromisoformat(order['delivered_at'])+timedelta(days=days)<now():
+    delivery=datetime.fromisoformat(order['delivered_at'])
+    if delivery+timedelta(days=days)<now():
         raise HTTPException(409,'Return window expired')
     purchased={line['product_id']:line for line in m.rows(c,"SELECT i.*,p.category FROM payment_items i "
                             "LEFT JOIN products p ON p.id=i.product_id WHERE order_id=:id",id=order_id)}
@@ -203,6 +209,12 @@ def quote(m,c,uid,order_id,items,reason):
         if not saved or saved['returned']+item.quantity+reserved.get(item.product_id,0)>saved['quantity']:
             raise HTTPException(409,'Requested quantity exceeds the refundable purchase')
         category=breakdown['lines'][str(item.product_id)]['category'] if breakdown else saved['category']
+        if policy_version!=LEGACY_POLICY_VERSION:
+            limit=POLICY['category_windows'].get(category,{}).get(reason,days)
+            if delivery+timedelta(days=limit)<now():
+                raise HTTPException(409,'Category return window expired')
+            if reason=='change_of_mind' and condition=='opened':
+                raise HTTPException(409,'Opened items require staff review for change of mind')
         if not category or (reason=='change_of_mind' and category in POLICY['restricted_categories']):
             raise HTTPException(409,'This category requires staff review for this reason')
         line={'product_id':item.product_id,'quantity':item.quantity,'unit_minor':saved['unit_minor']}
@@ -225,7 +237,7 @@ def quote(m,c,uid,order_id,items,reason):
     if amount>=2000000:flags.append('High simulated refund value')
     if recent>=3:flags.append('Three or more requests in the last 30 days')
     if order['refunded']:flags.append('Prior partial refund on the order')
-    return {'order_id':order_id,'payment_id':order['payment_id'],'currency':'INR','policy':POLICY_VERSION,
+    return {'order_id':order_id,'payment_id':order['payment_id'],'currency':'INR','policy':policy_version,
             'amount_minor':amount,'reason':reason,'lines':lines,'risk_flags':flags,
             'risk_level':'review' if flags else 'standard',**({'shipping_minor':shipping} if breakdown else {})}
 
@@ -252,11 +264,14 @@ def propose(m,c,uid,request):
     if previous:
         existing=details(previous[0])
         expected=sorted((line['product_id'],line['quantity']) for line in existing['lines'])
-        if (existing['order_id']!=request.order_id or existing['reason']!=request.reason or
+        if (existing['order_id']!=request.order_id or existing['reason']!=request.reason or existing.get('condition','unknown')!=request.condition or
                 expected!=sorted((item.product_id,item.quantity) for item in request.items)):
             raise HTTPException(409,'The refund key was already used with different input')
         return existing
-    candidate=quote(m,c,uid,request.order_id,request.items,request.reason)
+    candidate=quote(m,c,uid,request.order_id,request.items,request.reason,condition=request.condition)
+    candidate['condition']=request.condition
+    candidate['policy_evidence']=[x['citation'] for x in retrieve_policy(
+        request.reason.replace('_',' ')+' delivered approval exact amount eligibility',POLICY_VERSION,request.reason)]
     rid=uuid.uuid4().hex
     candidate['id']=rid
     version=fingerprint(candidate)
@@ -289,7 +304,10 @@ def review(m,c,rid,approval,admin):
     tid=None
     state='REJECTED'
     if approval.decision=='approve':
-        latest=quote(m,c,row['uid'],row['order_id'],[Line(**line) for line in data['lines']],data['reason'])
+        if data['policy'] not in (POLICY_VERSION,LEGACY_POLICY_VERSION):
+            raise HTTPException(409,'Proposal uses an unavailable policy version')
+        latest=quote(m,c,row['uid'],row['order_id'],[Line(**line) for line in data['lines']],data['reason'],
+                     data['policy'],data.get('condition','unknown'))
         for field in ('order_id','payment_id','currency','policy','amount_minor','reason','lines','shipping_minor'):
             if latest.get(field)!=data.get(field):raise HTTPException(409,'Eligibility or financial details changed')
         paid=m.run(c,"UPDATE payments SET refunded=refunded+:total,state=CASE WHEN refunded+:total=captured "
@@ -403,7 +421,19 @@ def install(m):
     @m.app.post('/api/refunds/quote')
     def preview_refund(request:Proposal,u=Depends(m.user)):
         with m.db() as c:
-            return quote(m,c,u['id'],request.order_id,request.items,request.reason)
+            return quote(m,c,u['id'],request.order_id,request.items,request.reason,condition=request.condition)
+
+    @m.app.get('/api/refunds/{rid}/notifications')
+    def refund_email_state(rid:str,u=Depends(m.user)):
+        with m.db() as c:
+            if not m.rows(c,'SELECT id FROM refund_requests WHERE id=:id AND uid=:uid',id=rid,uid=u['id']):
+                raise HTTPException(404,'Refund request not found')
+            statuses={}
+            for stage in ('requested','information','approved','rejected','completed'):
+                eid=str(uuid.uuid5(uuid.NAMESPACE_URL,'shopora:'+rid+':'+stage))
+                value=m.run(c,'SELECT state FROM commerce_outbox WHERE id=:id AND uid=:uid',id=eid,uid=u['id']).scalar_one_or_none()
+                if value:statuses[stage]=value
+            return statuses
 
     @m.app.post('/api/refunds/{rid}/cancel')
     def cancel_refund(rid:str,u=Depends(m.user)):

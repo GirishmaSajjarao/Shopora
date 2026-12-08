@@ -463,6 +463,8 @@ const refundCenter=act(async()=>{
       </section><section><h2>Refund requests</h2>${requests.map(x=>`<article class="card"><h3>Order #${x.order_id}</h3>
       <p>${esc(x.state)} · ${money(x.amount_minor/100)} simulated · ${esc(x.policy)}</p>
       <p>Request ${esc(x.id)}</p>
+      <button class="secondary" onclick="refundEmailStatus('${esc(x.id)}',this)">Check email status</button><p aria-live="polite"></p>
+      ${x.policy_evidence?.length?`<p>Policy references ${esc(x.policy_evidence.join(', '))}</p>`:''}
       <p>Requested ${esc(x.created)}${x.reviewed?' ? Reviewed '+esc(x.reviewed):''}</p>
       ${x.state==='NEEDS_INFORMATION'?`<p>${esc(x.information_note||'Upload a new evidence image for review.')}</p>`:''}
       ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)?`<button class="secondary" onclick="cancelRefund('${esc(x.id)}')">Cancel request</button>`:''}
@@ -475,6 +477,7 @@ const refundCenter=act(async()=>{
       <form onsubmit="event.preventDefault();submitRefund(${o.id},this,event.submitter.value)">
       ${JSON.parse(o.items).map(item=>`<label>${esc(item.name)} quantity <input name="line-${item.id}" type="number" min="0" max="${item.qty}" value="0"></label>`).join('')}
       <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option><option value="missing_item">Missing item</option><option value="change_of_mind">Change of mind</option></select></label>
+      <label>Condition <select name="condition"><option value="unknown">Not specified</option><option value="unopened">Unopened</option><option value="opened">Opened</option></select></label>
       <button value="quote">Preview refund</button><button value="submit">Send for approval</button><p aria-live="polite"></p></form></details>`).join('')||'<p>No delivered orders.</p>'}
     </section><section><h2>Replacements</h2>
       ${orders.filter(o=>o.status==='Delivered').map(o=>`<details class="card"><summary>Request a replacement for order #${o.id}</summary>
@@ -490,11 +493,15 @@ const submitRefund=act(async(order_id,form,action)=>{
     const items=[...data].filter(([key,value])=>key.startsWith('line-')&&Number(value)>0)
         .map(([key,value])=>({product_id:Number(key.slice(5)),quantity:Number(value)}));
     if(!items.length)throw Error('Select at least one item quantity.');
-    const request={order_id,items,reason:data.get('reason'),idempotency_key:form.dataset.key||crypto.randomUUID()};
+    const request={order_id,items,reason:data.get('reason'),condition:data.get('condition'),idempotency_key:form.dataset.key||crypto.randomUUID()};
     form.dataset.key=request.idempotency_key;
     const result=await api(action==='quote'?'refunds/quote':'refunds','POST',request);
     if(action==='quote')form.querySelector('[aria-live]').textContent='Estimated simulated refund '+money(result.amount_minor/100)+' ? Policy '+result.policy;
     else await refundCenter();
+});
+const refundEmailStatus=act(async(id,button)=>{
+    const states=await api('refunds/'+id+'/notifications');
+    button.nextElementSibling.textContent=Object.entries(states).map(([stage,state])=>stage+': '+state).join(' ? ')||'No email status recorded.';
 });
 const cancelRefund=act(async id=>{await api('refunds/'+id+'/cancel','POST');await refundCenter();});
 const addEvidence=act(async(id,form)=>{

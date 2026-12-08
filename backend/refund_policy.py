@@ -1,4 +1,4 @@
-﻿"""Hybrid, local retrieval over approved Shopora policy clauses.
+"""Hybrid, local retrieval over approved Shopora policy clauses.
 
 Semantic vectors use a co-occurrence corpus of policy clauses and paraphrases.
 Keyword matching remains independent, and metadata filters run before ranking.
@@ -13,6 +13,10 @@ CLAUSES = (
      ('package already arrived receipt delivered', 'parcel in transit still travelling unavailable return')),
     ('change', ('change_of_mind',), (), 'Change-of-mind returns close 14 days after delivery.',
      ('buyers remorse regret changed mind unwanted', 'fourteen days cooling off no longer needed')),
+    ('grocery_window', ('damaged','defective','wrong_item','missing_item'), ('Grocery',),
+     'Grocery fault returns close seven days after delivery.', ('expired fresh food seven days grocery',)),
+    ('condition', ('change_of_mind',), (), 'Opened items require staff review for change-of-mind requests.',
+     ('broken seal opened package product condition',)),
     ('restricted', ('change_of_mind',), ('Beauty','Grocery'), 'Beauty and Grocery require staff review for change-of-mind requests.',
      ('makeup cosmetics skin care food groceries perishable exception', 'restricted department discretionary return')),
     ('evidence', ('damaged','defective','wrong_item'), (), 'Attach up to three private JPEG, PNG or WebP photos of at most 1 MiB each when support needs evidence.',

@@ -14,6 +14,8 @@ def check(phase):
     sys.path.insert(0, str(ROOT / 'backend'))
     import main
     import jwt
+    from io import BytesIO
+    from PIL import Image
     from fastapi.testclient import TestClient
 
     assert main.POSTGRES
@@ -68,6 +70,27 @@ def check(phase):
                 assert call('POST','/admin/refunds/'+candidate['id'],headers=admin,json=approval)==refunded
             balance=call('GET','/payments/'+order['payment_id'],headers=customer)
             assert balance['refunded_minor']==balance['captured_minor']
+            call('POST','/cart',headers=customer,json={'pid':1,'qty':2})
+            purchase=call('POST','/checkout',headers=customer,json={'address':'Synthetic priced purchase',
+                          'pricing_profile':'demo_offer','delivery_method':'express','idempotency_key':'postgres-v21-payment'})
+            call('PUT',f"/admin/orders/{purchase['id']}",headers=admin,json={'status':'Delivered'})
+            request={'order_id':purchase['id'],'reason':'defective','items':[{'product_id':1,'quantity':1}],
+                     'idempotency_key':'postgres-v21-partial'}
+            partial=call('POST','/refunds',headers=customer,json=request)
+            out=BytesIO()
+            Image.new('RGB',(32,32),'green').save(out,format='PNG')
+            evidence=call('POST',f"/refunds/{partial['id']}/evidence",
+                          headers={**customer,'Content-Type':'image/png'},content=out.getvalue())
+            response=client.get(f"/api/refunds/{partial['id']}/evidence/{evidence['id']}",headers=admin)
+            assert response.content.startswith(bytes.fromhex('ffd8'))
+            partial=call('GET','/refunds',headers=customer)[0]
+            confirmed=call('POST','/admin/refunds/'+partial['id'],headers=admin,json={
+                'decision':'approve','version':partial['version'],'reason':'Verified evidence'})
+            assert confirmed['state']=='PARTIALLY_REFUNDED'
+            assert confirmed['amount_minor']==purchase['captured_minor']//2-4950
+            replacement=call('POST','/replacements',headers=customer,json={**request,'idempotency_key':'postgres-v21-replacement'})
+            call('POST','/admin/replacements/'+replacement['id'],headers=admin,json={
+                'action':'approve','version':replacement['version']})
             call('GET', '/admin/qa', headers=customer, status=403)
             product = call('POST', '/admin/products', headers=admin, json={
                 'name': 'Synthetic item', 'category': 'Electronics', 'price': 10, 'stock': 1})
@@ -84,7 +107,12 @@ def check(phase):
         else:
             customer = auth(CUSTOMER)
             orders = call('GET', '/orders', headers=customer)
-            assert len(orders) == 1 and orders[0]['payment_state'] == 'REFUNDED'
+            assert len(orders)==2 and {row['payment_state'] for row in orders}=={'REFUNDED','PARTIALLY_REFUNDED'}
+            partial=next(row for row in call('GET','/refunds',headers=customer) if row.get('evidence'))
+            evidence=partial['evidence'][0]['id']
+            saved=client.get(f"/api/refunds/{partial['id']}/evidence/{evidence}",headers=customer)
+            assert saved.status_code==200 and saved.content.startswith(bytes.fromhex('ffd8'))
+            assert call('GET','/replacements',headers=customer)[0]['state']=='APPROVED'
             assert len(call('GET', '/wishlist', headers=customer)) == 1
             assert call('GET', '/admin/qa', headers=admin)
             assert call('GET', '/admin/qa/jobs/status', headers=admin)[0]['status'] == 'completed'

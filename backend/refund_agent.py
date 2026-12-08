@@ -100,7 +100,7 @@ def execute_tool(m,c,uid,sid,turn_id,name,raw):
     if name=='get_refund_status':
         return [details(x) for x in m.rows(c,'SELECT * FROM refund_requests WHERE order_id=:id AND uid=:uid ORDER BY created DESC LIMIT 6',id=args.order_id,uid=uid)]
     if name=='check_refund_eligibility':
-        return quote(m,c,uid,args.order_id,args.items,args.reason)
+        return quote(m,c,uid,args.order_id,args.items,args.reason,condition=args.condition)
     return propose(m,c,uid,args)
 
 
