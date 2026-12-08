@@ -13,4 +13,6 @@ From the shopora folder, run docker compose build backend, then open that folder
 
 ## Render
 
-Read the service deploy logs first. For startup failures, verify the writable /data mount and required secrets. For OTP delivery failures, verify the Gmail app password and SMTP 587 egress from the paid instance. For browser QA failures, confirm Chromium is installed in the cloud image and the service responds on PORT from inside the container. [Cloud configuration](PRODUCTION_ENVIRONMENT.md)
+Read the service deploy logs first. A crash mentioning `/data` on the Free instance means the persistent storage mode was selected. Set `ALLOW_EPHEMERAL_DB=1` and `DATABASE_URL=sqlite:////tmp/shopora.db` directly on the existing service. The current code accepts `true` as well. Keep the health check at `/api/ready` and use the deployment log to confirm Uvicorn starts on Render's `PORT`.
+
+For Free OTP delivery, verify the configured HTTPS provider, sender address, API key, and provider delivery log. Gmail SMTP is available to local Docker and paid deployments with SMTP egress. For browser QA, use the full image, which includes Chromium. [Render Free settings](RENDER_FREE_DEPLOYMENT.md) ? [Paid profile settings](PRODUCTION_ENVIRONMENT.md)

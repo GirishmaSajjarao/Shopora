@@ -1,7 +1,8 @@
 # Full-stack deployment progress
 
-- Shopora's existing Render Free service reached the container startup stage. Startup failed because the configured SQLite path depended on a mounted disk.
-- The Free profile uses an explicit temporary SQLite path, HTTPS email delivery, and a one-worker image. The full Docker profile remains available for local evaluation and disk-backed hosting.
-- The existing service needs its Render dashboard settings updated and an email sender verified. Follow the [Render Free runbook](RENDER_FREE_DEPLOYMENT.md) for the rebuild and hosted checks.
-- The prior full-image offline smoke passed API regression, Pytest, Promptfoo and Chromium, protected report exports, and report retrieval after an isolated process restart. The [Offline tests workflow](https://github.com/GirishmaSajjarao/Shopora/actions/workflows/ci.yml) runs both cloud profiles for this change.
-- The [GitHub Pages portfolio preview](https://girishmasajjarao.github.io/Shopora/) is a separate deployment.
+- Existing Render service is **Shopora**, ID `srv-dcbt7b6q1p3s73bq3d1g`, in Singapore on the Free Docker plan. It tracks GitHub `main` with auto-deploy enabled. The Dockerfile is `backend/Dockerfile`, build context is `.`, and the image supplies the startup command.
+- Render deployment `dep-dcbtj3kipgvc7388nu3g` attempted commit `b9d4341` and failed at database validation before Uvicorn listened. The Render API confirmed the service lacked both `ALLOW_EPHEMERAL_DB` and `DATABASE_URL`. The old guard defaulted to persistent storage at `/data`, and the Free instance has no disk.
+- Updated and read back `ALLOW_EPHEMERAL_DB`, `DATABASE_URL`, `SHOPORA_IMAGE_PROFILE`, `EMAIL_PROVIDER`, `GEMINI_DAILY_REQUEST_BUDGET`, `WEB_CONCURRENCY`, and the `/api/ready` health path. Existing administrator, JWT, SMTP, and Gemini secrets were preserved.
+- The previous verified main revision, `b9d4341`, passed both [Offline tests](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48036748967) and [Pages deployment](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48036749082). The constrained Free image peaked at 71 MiB. The current storage revision adds coverage for boolean parsing, persistent and ephemeral roots, directory creation, and invalid URLs.
+- A verified `EMAIL_FROM` and the selected HTTPS provider key are required for the next secure deploy. Enter credentials directly in Render. Live Gemini and OTP have yet to be exercised.
+- Render assigned `https://shopora-0xlw.onrender.com`. The service has failed deployments and is pending live verification. [GitHub Pages preview](https://girishmasajjarao.github.io/Shopora/) remains available.

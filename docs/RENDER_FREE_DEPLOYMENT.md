@@ -4,6 +4,8 @@ Render Free supplies 512 MB RAM and 0.1 CPU, has no persistent disk, and blocks 
 
 ## Update the existing service
 
+The existing Shopora service has its own environment settings. Its dashboard configuration must be updated directly when it is managed outside the Blueprint.
+
 1. Open the existing Shopora service in Render. Under **Settings**, confirm the instance type is **Free**, the branch is **main**, the runtime is **Docker**, the Dockerfile path is `./backend/Dockerfile`, and the build context is the repository root `.`. Clear any custom Docker Command override so the image can bind to `0.0.0.0:$PORT`. Set the health check path to `/api/ready`.
 2. Verify a sender with Resend or Brevo and create an email API key. With Resend, verify a domain you control to send OTP to other users. The test sender `onboarding@resend.dev` can only send to the email on your Resend account. With Brevo, verify and authenticate the sender domain and select a registered sender. Enter the key directly in Render. [Resend domain verification](https://resend.com/docs/dashboard/domains/introduction) · [Resend test sender](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) · [Brevo sender setup](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender)
 3. Open **Environment**, update the settings below, then choose **Save, rebuild, and deploy**. If saving without deploying, use **Manual Deploy > Deploy latest commit**. Render supplies Docker build arguments from matching environment variables, so rebuilding applies `SHOPORA_IMAGE_PROFILE`. [Render environment variables](https://render.com/docs/configure-environment-variables) · [Docker on Render](https://render.com/docs/docker)
@@ -11,7 +13,7 @@ Render Free supplies 512 MB RAM and 0.1 CPU, has no persistent disk, and blocks 
 | Variable | Value or action |
 | --- | --- |
 | `DATABASE_URL` | `sqlite:////tmp/shopora.db` |
-| `ALLOW_EPHEMERAL_DB` | `1` |
+| `ALLOW_EPHEMERAL_DB` | `1` (also accepts `true`) |
 | `SHOPORA_IMAGE_PROFILE` | `lite` |
 | `EMAIL_PROVIDER` | `resend` or `brevo`, matching your account |
 | `EMAIL_FROM` | Verified sender email address, without a display name |
@@ -33,6 +35,6 @@ Render Free supplies 512 MB RAM and 0.1 CPU, has no persistent disk, and blocks 
 
 Open the assigned Render URL. Check `/api/health` for `status: ok`, `mock_mode: false`, and `ephemeral_database: true`, and `/api/ready` for `status: ready`. Register a synthetic shopper you control. Confirm login requires verification, receive and redeem the OTP, and check the catalogue, shopping flow, one Gemini reply, administrator login, and Quality Lab reports. Check Render and provider delivery logs if the email does not arrive. Keep credentials and verification codes private.
 
-The Free image supports API assertions, smoke tests, reports and the Gemini-backed assertion suite. DeepEval, Ragas, Promptfoo, Pytest and Chromium suites require the full image. Local Docker Compose keeps full evaluation support and its SQLite volume. The separate [paid Blueprint](../render-paid.yaml) uses the full image and `/data/shopora.db`. That option requires explicit billing approval. A durable external PostgreSQL deployment would require migrating SQLite-specific SQL, schema handling, and database initialization.
+The Free image supports API assertions, smoke tests, reports and the Gemini-backed assertion suite. DeepEval, Ragas, Promptfoo, Pytest and Chromium suites require the full image. Local Docker Compose keeps full evaluation support and its SQLite volume. The separate [paid Blueprint](../render-paid.yaml) uses the full image and `/data/shopora.db`. That option requires explicit billing approval. Neon offers a free PostgreSQL plan. Shopora would need a database driver, migrations, and tests for its SQLite-specific DDL, WAL and schema introspection, upserts, generated IDs, JSON updates, and concurrency before it could use that plan. The demo uses temporary SQLite. [Neon plans](https://neon.com/pricing)
 
 The [GitHub Pages preview](https://girishmasajjarao.github.io/Shopora/) continues to run independently. To connect Pages to the hosted API later, set Render `CORS_ORIGINS=https://girishmasajjarao.github.io` and the GitHub Actions repository variable `SHOPORA_API_ORIGIN` to the actual Render HTTPS origin, then rerun Pages.
