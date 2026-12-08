@@ -24,21 +24,27 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
-      - name: Verify frontend
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build public frontend from the demo seed
+        env:
+          SHOPORA_API_ORIGIN: ${{ vars.SHOPORA_API_ORIGIN }}
         run: |
-          ls -la frontend
-          test -f frontend/index.html
+          python -m pip install -r requirements-dev.txt
+          python scripts/build_pages.py _site
+          test -f _site/index.html
 
       - name: Upload frontend
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
-          path: './frontend'
+          path: './_site'
 
       - name: Deploy Shopora
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

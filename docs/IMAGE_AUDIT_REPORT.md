@@ -41,3 +41,7 @@ Demo tier names often have no distinguishing appearance or manufacturer data. An
 
 All assets are original generated Shopora illustrations. See [image sources](IMAGE_SOURCES.md).
 
+
+## GitHub Pages
+
+The published artifact uses the existing manifest and the same WebP files. The storefront resolves manifest image paths against the site path. The Pages build checks every seed product against its image metadata before packaging.

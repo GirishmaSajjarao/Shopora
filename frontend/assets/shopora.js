@@ -1,4 +1,44 @@
-const $=id=>document.getElementById(id), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let token=sessionStorage.token||'',role=sessionStorage.role||'',kind='customer';const base=location.port==='5173'?'http://localhost:8000':'';async function api(path,method='GET',body){let r=await fetch(base+'/api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:body===undefined?undefined:JSON.stringify(body)});let d=await r.json();if(r.status===401){sessionStorage.clear();token=role='';chrome()}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?d.detail.map(item=>item.msg).join(' '):'The request could not be completed.');return d}function act(fn){return async(...a)=>{try{$('notice').textContent='';await fn(...a)}catch(e){$('notice').textContent=e.message}}}function render(s){$('view').innerHTML=s;applyAdminNav()}function money(n){return 'INR '+Number(n).toLocaleString('en-IN')}const assetsReady = fetch('/assets/product_images.json').then(response => {
+const $=id=>document.getElementById(id), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let token=sessionStorage.token||'',role=sessionStorage.role||'',kind='customer';const appRoot=new URL('./',location.href);
+const staticUrl=path=>new URL(path.replace(/^\/+/,''),appRoot).href;
+let base=location.port==='5173'?'http://localhost:8000':'';
+let preview=false;
+const deploymentReady=fetch(staticUrl('assets/deployment.json')).then(async response=>{
+    if(!response.ok) throw Error('Deployment configuration unavailable');
+    const config=await response.json();
+    if(config.mode!=='pages')return;
+    preview=true;
+    if(config.apiOrigin){
+        try {
+            const url=new URL(config.apiOrigin);
+            if(url.protocol!=='https:') throw Error('HTTPS required');
+            const response=await fetch(url.origin+'/api/ready',{signal:AbortSignal.timeout(5000)});
+            if(response.ok&&(await response.json()).status==='ready'){base=url.origin;preview=false;}
+        } catch {}
+    }
+});
+async function previewApi(path,method,body){
+    if(path==='products') {
+        const response=await fetch(staticUrl('assets/catalogue.json'));
+        if(!response.ok)throw Error('The demonstration catalogue could not be loaded.');
+        return response.json();
+    }
+    if(!['cart','wishlist'].includes(path))throw Error('This feature requires a connected backend.');
+    const products=await fetchCatalogue();
+    const key='shopora-preview-'+path;
+    let selected={};
+    try { selected=JSON.parse(localStorage.getItem(key))||{}; } catch {}
+    if(method==='POST'){
+        const product=products.find(item=>item.id===body.pid);
+        if(!product||!Number.isInteger(body.qty)||body.qty<0||
+            (path==='cart'&&body.qty>Math.min(99,product.stock)))throw Error('Invalid product quantity.');
+        if(body.qty)selected[product.id]=body.qty;
+        else delete selected[product.id];
+        localStorage.setItem(key,JSON.stringify(selected));
+        return {ok:true};
+    }
+    return products.filter(item=>Object.hasOwn(selected,item.id)).map(item=>({...item,qty:selected[item.id]}));
+}
+async function api(path,method='GET',body){await deploymentReady;if(preview)return previewApi(path,method,body);let r=await fetch(base+'/api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:body===undefined?undefined:JSON.stringify(body)});let d=await r.json();if(r.status===401){sessionStorage.clear();token=role='';chrome()}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?d.detail.map(item=>item.msg).join(' '):'The request could not be completed.');return d}function act(fn){return async(...a)=>{try{$('notice').textContent='';await fn(...a)}catch(e){$('notice').textContent=e.message}}}function render(s){$('view').innerHTML=s;applyAdminNav()}function money(n){return 'INR '+Number(n).toLocaleString('en-IN')}const assetsReady = fetch(staticUrl('assets/product_images.json')).then(response => {
     if (!response.ok) throw new Error('Image manifest unavailable');
     return response.json();
 }).catch(() => ({products:{}, categories:{}}));
@@ -6,9 +46,9 @@ let media = {products:{}, categories:{}};
 let catalogRequest, catalogCache, searchTimer, suggestionIndex = -1;
 const categoryNames = ['Electronics','Mobiles','Laptops','Fashion','Footwear','Home and Kitchen','Beauty','Sports','Books','Grocery','Furniture','Accessories','Toys and Games','Appliances','Office Supplies'];
 const cats = categoryNames;
-const placeholder = '/fallback.svg';
+const placeholder = staticUrl('fallback.svg');
 const fold = value => String(value ?? '').toLocaleLowerCase();
-const imageMarkup = (path, alt, priority=false) => `<img src="${esc(path || placeholder)}" alt="${esc(alt || '')}" width="320" height="320" ${priority?'fetchpriority="high"':'loading="lazy"'} decoding="async" onerror="this.onerror=null;this.src='/fallback.svg'">`;
+const imageMarkup = (path, alt, priority=false) => `<img src="${esc(path ? staticUrl(path) : placeholder)}" alt="${esc(alt || '')}" width="320" height="320" ${priority?'fetchpriority="high"':'loading="lazy"'} decoding="async" onerror="this.onerror=null;this.src='${esc(placeholder)}'">`;
 function picture(product) {
     const entry = media.products[product.id];
     return imageMarkup(entry?.primary_image, entry?.image_alt || product.name);
@@ -99,7 +139,7 @@ function toggleTheme() {
 prefersDark.addEventListener('change', applyTheme);
 applyTheme();
 
-const icons={user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',cart:'<path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="21" r="1"/><circle cx="19" cy="21" r="1"/>',heart:'<path d="M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8-1c-4 4 0 9 8 15 8-6 12-11 8-15Z"/>'};const icon=(n)=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[n]}</svg>`;function requireLogin(fn){if(!token){auth();return}return fn()}let adminNavHidden=false;
+const icons={user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',cart:'<path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="21" r="1"/><circle cx="19" cy="21" r="1"/>',heart:'<path d="M20 5a5 5 0 0 0-8 1 5 5 0 0 0-8-1c-4 4 0 9 8 15 8-6 12-11 8-15Z"/>'};const icon=(n)=>`<svg viewBox="0 0 24 24" aria-hidden="true">${icons[n]}</svg>`;function requireLogin(fn){if(preview)return fn();if(!token){auth();return}return fn()}let adminNavHidden=false;
 function applyAdminNav() {
     const workspace=$('view').querySelector('.workspace');
     const button=$('adminMenu');
@@ -107,7 +147,7 @@ function applyAdminNav() {
     if(button)button.setAttribute('aria-expanded',String(!adminNavHidden));
 }
 function toggleAdminNav(){adminNavHidden=!adminNavHidden;applyAdminNav();}
-function chrome(){document.body.classList.toggle('admin-mode',role==='admin'); $('tools').innerHTML=`${role==='admin'?'<button class="iconbtn admin-menu" id="adminMenu" type="button" aria-controls="adminNavigation" aria-expanded="true" onclick="toggleAdminNav()">Menu</button>':''}<button class="iconbtn" title="Wishlist" aria-label="Wishlist" onclick="requireLogin(showWish)">${icon('heart')}<span id="wishBadge" class="badge" hidden></span></button><button class="iconbtn" title="Cart" aria-label="Cart" onclick="requireLogin(showCart)">${icon('cart')}<span id="cartBadge" class="badge" hidden></span></button><button class="iconbtn theme-button" id="themeToggle" aria-label="Dark theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button><div class="profilewrap"><button class="iconbtn" title="${token?'Profile':'Sign in'}" aria-label="Profile" onclick="profileMenu()">${icon('user')}</button><div class="menu" id="profileMenu" hidden></div></div>`;$('catbar').innerHTML='<button onclick="home()">All departments</button>'+cats.map(c=>`<button onclick="home('', '${c}')">${c}</button>`).join('');applyTheme();updateBadges();applyAdminNav()}function profileMenu(){if(!token){auth();return}let m=$('profileMenu');m.hidden=!m.hidden;m.innerHTML=`<small>Signed in · ${esc(role)}</small><button onclick="profilePage()">My profile</button>${role==='admin'?'<button onclick="adminPage()">Management workspace</button>':'<button onclick="showOrders()">My orders</button>'}<button onclick="logout()">Sign out</button>`}const profilePage=act(async()=>{let u=await api('profile');render(`<div class="card"><h1>My profile</h1><p>${esc(u.email)}</p><p>${esc(u.role)}</p><button onclick="logout()">Sign out</button></div>`);chrome()});let catalogue=[],page=1;
+function chrome(){document.body.classList.toggle('admin-mode',role==='admin'); $('tools').innerHTML=`${role==='admin'?'<button class="iconbtn admin-menu" id="adminMenu" type="button" aria-controls="adminNavigation" aria-expanded="true" onclick="toggleAdminNav()">Menu</button>':''}<button class="iconbtn" title="Wishlist" aria-label="Wishlist" onclick="requireLogin(showWish)">${icon('heart')}<span id="wishBadge" class="badge" hidden></span></button><button class="iconbtn" title="Cart" aria-label="Cart" onclick="requireLogin(showCart)">${icon('cart')}<span id="cartBadge" class="badge" hidden></span></button><button class="iconbtn theme-button" id="themeToggle" aria-label="Dark theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button><div class="profilewrap"><button class="iconbtn" title="${token?'Profile':'Sign in'}" aria-label="Profile" onclick="profileMenu()">${icon('user')}</button><div class="menu" id="profileMenu" hidden></div></div>`;$('catbar').innerHTML='<button onclick="home()">All departments</button>'+cats.map(c=>`<button onclick="home('', '${c}')">${c}</button>`).join('');applyTheme();updateBadges();applyAdminNav()}function profileMenu(){if(preview){$('notice').textContent='Accounts require a connected backend.';return;}if(!token){auth();return}let m=$('profileMenu');m.hidden=!m.hidden;m.innerHTML=`<small>Signed in · ${esc(role)}</small><button onclick="profilePage()">My profile</button>${role==='admin'?'<button onclick="adminPage()">Management workspace</button>':'<button onclick="showOrders()">My orders</button>'}<button onclick="logout()">Sign out</button>`}const profilePage=act(async()=>{let u=await api('profile');render(`<div class="card"><h1>My profile</h1><p>${esc(u.email)}</p><p>${esc(u.role)}</p><button onclick="logout()">Sign out</button></div>`);chrome()});let catalogue=[],page=1;
 function writeCatalogueUrl(values, mode='replaceState') {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(values)) {
@@ -136,7 +176,7 @@ const home = act(async(q='',cat='',params=null,mode=params?'replaceState':'pushS
     [catalogue, media] = await Promise.all([fetchCatalogue(), assetsReady]);
     const counts = catalogue.reduce((result,p) => result.set(p.category,(result.get(p.category)||0)+1),new Map());
     const department = [...new Set([...cats, ...counts.keys()])];
-    render(`${!q&&!cat?`<section class="hero"><div class="hero-copy"><span class="eyebrow">The Shopora edit</span><h1>Find your next favourite.</h1><p>Explore everyday essentials, personal style and thoughtfully selected tech.</p><button onclick="document.getElementById('browse').scrollIntoView()">Explore the collection &#8594;</button></div><img width="960" height="640" src="/assets/hero.webp" srcset="/assets/hero-mobile.webp 640w, /assets/hero.webp 1280w" sizes="(max-width: 760px) 92vw, 50vw" fetchpriority="high" alt="Headphones and a laptop in a midnight-blue studio"></section>
+    render(`${!q&&!cat?`<section class="hero"><div class="hero-copy"><span class="eyebrow">The Shopora edit</span><h1>Find your next favourite.</h1><p>Explore everyday essentials, personal style and thoughtfully selected tech.</p><button onclick="document.getElementById('browse').scrollIntoView()">Explore the collection &#8594;</button></div><img width="960" height="640" src="${staticUrl('assets/hero.webp')}" srcset="${staticUrl('assets/hero-mobile.webp')} 640w, ${staticUrl('assets/hero.webp')} 1280w" sizes="(max-width: 760px) 92vw, 50vw" fetchpriority="high" alt="Headphones and a laptop in a midnight-blue studio"></section>
     <div class="sectionhead"><h2>Shop by department</h2><small>${counts.size} departments</small></div>
     <div class="categorygrid">${department.map(c=>`<button class="categorytile" data-category="${esc(c)}">${imageMarkup(media.categories[c],'')}<strong>${esc(c)}</strong><small>${counts.get(c)||0} products</small></button>`).join('')}</div>`:`<nav class="crumb" aria-label="Breadcrumb"><button class="secondary" onclick="home()">Home</button> / ${esc(cat||'Search')}</nav>`}
     <div id="browse" class="sectionhead"><h2>${esc(cat || (q ? 'Search results' : 'Discover the collection'))}</h2><small id="count" aria-live="polite"></small></div>
@@ -267,10 +307,10 @@ const detailAdd=act(async(id,buy=false)=>{
 let badgeRequest=0;
 async function updateBadges() {
     const request=++badgeRequest;
-    if(!token||role==='admin') return;
+    if((!token&&!preview)||role==='admin') return;
     try {
         const [cart,wishlist]=await Promise.all([api('cart'),api('wishlist')]);
-        if(request!==badgeRequest||!token||role==='admin')return;
+        if(request!==badgeRequest||(!token&&!preview)||role==='admin')return;
         for (const [id,count] of [['cartBadge',cart.reduce((sum,item)=>sum+item.qty,0)],['wishBadge',wishlist.length]]) {
             const badge=$(id);
             if(badge){badge.textContent=count;badge.hidden=!count;}
@@ -351,12 +391,13 @@ const showCart=act(async()=>{
     ${checkoutItems.map(p=>`<div class="card bag-item">${picture(p)}<div><strong>${esc(p.name)}</strong><p>${money(p.price)} each</p>
     <label>Quantity <input aria-label="Quantity for ${esc(p.name)}" type="number" min="0" max="${Math.min(99,p.stock)}" value="${p.qty}" onchange="changeBag(${p.id},this.value)"></label>
     <button class="secondary" onclick="changeBag(${p.id},0)">Remove</button> <button class="secondary" onclick="saveForLater(${p.id})">Save for later</button></div></div>`).join('')}
-    </div><section class="card bag-summary"><h2>Order summary</h2><p>Subtotal <strong>${money(total)}</strong></p><p><small>Demo checkout. No real payment is collected.</small></p><button onclick="checkoutPage()">Continue to checkout</button></section></div>`);
+    </div><section class="card bag-summary"><h2>Order summary</h2><p>Subtotal <strong>${money(total)}</strong></p><p><small>Demo checkout. No real payment is collected.</small></p>${preview?'<p>Checkout requires a connected backend.</p>':'<button onclick="checkoutPage()">Continue to checkout</button>'}</section></div>`);
     updateBadges();
 });
 const changeBag=act(async(pid,qty)=>{await api('cart','POST',{pid,qty:Number(qty)});await showCart();});
 const saveForLater=act(async pid=>{await api('wishlist','POST',{pid,qty:1});await api('cart','POST',{pid,qty:0});await showCart();$('notice').textContent='Moved to your wishlist';});
 function checkoutPage(address=''){
+    if(preview){$('notice').textContent='Checkout requires a connected backend.';return;}
     render(`<h1>Checkout</h1><div class="bag-layout"><form class="card" id="deliveryForm" onsubmit="event.preventDefault();reviewCheckout()">
     <h2>1. Delivery address</h2><label for="address">Address</label><p><textarea id="address" required minlength="5" maxlength="500" autocomplete="street-address" rows="4">${esc(address)}</textarea></p>
     <p>2. Review and simulate payment</p><button type="submit">Review order</button></form><section class="card bag-summary"><h2>Your items</h2>${summaryRows(checkoutItems)}<strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></section></div>`);
@@ -575,5 +616,12 @@ async function sendChat() {
         if($('sendQuestion'))$('sendQuestion').disabled=false;
     }
 }
-(async()=>{initializeSearch();$('compareClear').addEventListener('click',()=>{comparison.clear();updateComparison();});chrome();if(token){try{let u=await api('profile');role=u.role;sessionStorage.role=role;chrome()}catch(e){sessionStorage.clear();token=role='';chrome()}}if(role==='admin')await adminPage();else await restoreCatalogueUrl()})();
+function openStoreAssistant(){
+    if(preview){$('notice').textContent='The AI assistant requires a connected backend.';return;}
+    requireLogin(()=>openAssistant(role==='admin'?'admin':'customer'));
+}
+(async()=>{try { await deploymentReady; } catch(error) { $('notice').textContent=error.message;return; }
+$('previewNotice').hidden=!preview;
+if(preview){token=role='';}
+initializeSearch();$('compareClear').addEventListener('click',()=>{comparison.clear();updateComparison();});chrome();if(token){try{let u=await api('profile');role=u.role;sessionStorage.role=role;chrome()}catch(e){sessionStorage.clear();token=role='';chrome()}}if(role==='admin')await adminPage();else await restoreCatalogueUrl()})();
 window.addEventListener('popstate',()=>{if(role!=='admin')restoreCatalogueUrl();});

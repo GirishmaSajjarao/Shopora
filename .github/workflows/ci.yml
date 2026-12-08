@@ -42,3 +42,8 @@ jobs:
             --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
             -e PYTHONPATH=/app shopora-ci-backend \
             python /workspace/scripts/test_storefront.py --static-dir /workspace/frontend
+      - name: Run GitHub Pages subdirectory checks
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+            shopora-ci-backend python /workspace/scripts/test_pages_preview.py

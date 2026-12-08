@@ -128,7 +128,7 @@ def verify_storefront(api, otp, output, base):
         page.go_back()
         expect(page.get_by_role('heading',name='AeroBook Laptop',exact=True)).to_be_visible()
         page.locator('[data-angle="1"]').click()
-        expect(page.locator('#productZoom img')).to_have_attribute('src', '/assets/images/products/aerobook-angle.webp')
+        expect(page.locator('#productZoom img')).to_have_attribute('src', base + '/assets/images/products/aerobook-angle.webp')
         page.get_by_role('button',name='Enlarge product image').click()
         expect(page.get_by_role('dialog')).to_be_visible()
         page.keyboard.press('Escape')

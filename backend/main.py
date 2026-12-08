@@ -8,10 +8,38 @@ from sqlalchemy import create_engine, text
 import jwt
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from email.message import EmailMessage
-DB=os.getenv('DATABASE_URL','sqlite:///./shopora.db'); engine=create_engine(DB,connect_args={'check_same_thread':False,'timeout':15}); SECRET=os.getenv('JWT_SECRET','local-demo-only-change-this-at-least-32-bytes'); MOCK=os.getenv('MOCK_MODE','true').lower()=='true'
+DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
+SECRET = os.getenv('JWT_SECRET', 'local-demo-only-change-this-at-least-32-bytes')
+MOCK = os.getenv('MOCK_MODE', 'true').lower() == 'true'
+
+
+def validate_cloud_settings():
+    if os.getenv('SHOPORA_CLOUD') != '1':
+        return
+    if not DB.startswith('sqlite:////') or not Path(DB.removeprefix('sqlite:///')).parent.is_dir():
+        raise RuntimeError('DATABASE_URL must point to a SQLite file on the mounted data directory')
+    if len(os.getenv('JWT_SECRET', '')) < 32:
+        raise RuntimeError('JWT_SECRET must contain at least 32 characters')
+    if not os.getenv('ADMIN_EMAIL') or len(os.getenv('ADMIN_PASSWORD', '')) < 12:
+        raise RuntimeError('Set ADMIN_EMAIL and an ADMIN_PASSWORD of at least 12 characters')
+    origins = [urlsplit(origin.strip()) for origin in os.getenv('CORS_ORIGINS', '').split(',')]
+    if any(url.scheme != 'https' or not url.hostname or url.username or url.path or url.query or url.fragment
+           for url in origins):
+        raise RuntimeError('CORS_ORIGINS must list explicit HTTPS origins without paths')
+    if os.getenv('EMAIL_VERIFICATION_REQUIRED', 'true').lower() == 'true' and not all(
+        os.getenv(key) for key in ('SMTP_USER', 'SMTP_PASSWORD')
+    ):
+        raise RuntimeError('Set SMTP_USER and SMTP_PASSWORD for email verification')
+    if not MOCK and not os.getenv('GEMINI_API_KEY'):
+        raise RuntimeError('Set GEMINI_API_KEY for live Gemini requests')
+
+
+validate_cloud_settings()
+engine = create_engine(DB, connect_args={'check_same_thread':False,'timeout':15})
 app = FastAPI(title='Shopora API')
 origins = [origin.strip() for origin in os.getenv('CORS_ORIGINS', 'http://localhost:8080,http://localhost:5173').split(',') if origin.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins,

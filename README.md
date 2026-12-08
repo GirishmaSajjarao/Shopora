@@ -85,3 +85,10 @@ The latest storefront browser run verified the shopping and administration workf
 Shopora targets local demonstration and development. Review the deployment and security guides before exposing it publicly.
 
 Version history is in [docs/versions](docs/versions/). Local SQLite backup snapshots are in `backups/`.
+
+
+## Public website
+
+[Shopora on GitHub Pages](https://girishmasajjarao.github.io/Shopora/) uses the same storefront and ships a catalogue exported from a disposable demo database. The public preview supports browsing, search, product galleries, comparisons, a local wishlist and a local demo cart. Accounts, checkout, AI and administration become available after a real HTTPS backend is configured and ready.
+
+[GitHub Pages deployment](docs/GITHUB_PAGES_DEPLOYMENT.md) ? [Cloud backend deployment](docs/CLOUD_DEPLOYMENT.md) ? [Deployment validation](docs/DEPLOYMENT_VALIDATION_REPORT.md)

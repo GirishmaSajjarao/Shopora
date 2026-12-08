@@ -17,3 +17,5 @@
 - Added browser verification with disposable application data, viewport checks and captured screenshots.
 
 - Added shareable product and filtered catalogue URLs, browser history navigation, and browser-local recently viewed products.
+
+- Added project-relative storefront assets, a GitHub Pages portfolio catalogue, and optional hosted HTTPS API connectivity.

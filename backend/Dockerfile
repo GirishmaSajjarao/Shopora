@@ -13,4 +13,4 @@ ENV DEEPEVAL_TELEMETRY_OPT_OUT=YES RAGAS_DO_NOT_TRACK=true PROMPTFOO_DISABLE_TEL
 COPY retrieval.py main.py gemini_v5.py quality_v3.py browser_v4.py pytest_v4.py evaluation_v6.py .
 COPY offline_tests ./offline_tests
 USER shopora
-CMD ["uvicorn","main:app","--host","0.0.0.0","--port","8000"]
+CMD ["sh","-c","exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
