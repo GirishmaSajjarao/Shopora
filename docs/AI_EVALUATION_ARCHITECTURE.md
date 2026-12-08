@@ -13,3 +13,5 @@ JSON, PDF, Excel, and CSV use the existing Quality Lab exports. Framework versio
 ## Returns and simulated refunds
 
 Customers can request a return for their own delivered orders. The agent checks ownership, delivery status, and prior requests. An administrator reviews the request. Approval records one full simulated refund and updates the order in the same transaction. Repeated approvals return the original resolution. Declined requests retain the decision. This workflow uses the existing simulated checkout and sends no real payment or refund.
+
+The V2 repository also provides a GitHub Actions execution profile with a scoped Neon role. See [the cloud worker](CLOUD_EVALUATION_WORKER.md).

@@ -31,3 +31,5 @@ The public site queued and stored these jobs. The model and framework ran on the
 
 Negative control failures are expected. The case label describes the fixture. Individual metrics use different parts of the fixture.
 EV-33 correctly answered the recommendation but retrieved one irrelevant passage. Contextual relevancy returned 0.500.
+
+The V2 cloud worker uses the same pinned native framework. Cloud evidence is recorded separately from the workstation controls. [Worker](CLOUD_EVALUATION_WORKER.md)

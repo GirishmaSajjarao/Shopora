@@ -1,13 +1,15 @@
 """Durable queue for full-framework evaluations outside the web process."""
 import json
+import os
+import urllib.request
 import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from gemini_v5 import model_name, provider_name
 
@@ -55,8 +57,29 @@ class EvaluationRequest(BaseModel):
 
 
 def expire(c):
-    c.execute(text("UPDATE evaluation_jobs SET state='failed',error='Worker deadline exceeded' "
+    c.execute(text("UPDATE evaluation_jobs SET state=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END,"
+                   "claim_id=NULL,error='Previous worker lease expired' "
                    "WHERE state='running' AND expires<:now"), {'now': time.time()})
+
+
+def execution_mode():
+    return 'github_actions' if os.getenv('SHOPORA_EVAL_CLOUD')=='1' else 'local_worker'
+
+
+def dispatch(job_id):
+    token = os.getenv('SHOPORA_EVAL_DISPATCH_TOKEN')
+    if not token or execution_mode()!='github_actions':
+        return
+    data = json.dumps({'ref':'main','inputs':{'job_id':job_id}}).encode()
+    url='https://api.github.com/repos/GirishmaSajjarao/Shopora/actions/workflows/evaluation-cloud.yml/dispatches'
+    request=urllib.request.Request(url,data,{'Authorization':f'Bearer {token}','Content-Type':'application/json',
+        'Accept':'application/vnd.github+json','User-Agent':'Shopora/2.0'})
+    try:
+        with urllib.request.urlopen(request,timeout=8):
+            pass
+    except OSError:
+        # The trusted scheduled workflow reconciles the durable queue.
+        return
 
 
 def install(m):
@@ -64,7 +87,13 @@ def install(m):
         c.execute(text("""CREATE TABLE IF NOT EXISTS evaluation_jobs(
             id TEXT PRIMARY KEY, state TEXT NOT NULL, framework TEXT NOT NULL, metric TEXT NOT NULL,
             dataset TEXT NOT NULL, case_ids TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
-            created DOUBLE PRECISION NOT NULL, expires DOUBLE PRECISION, run_id INTEGER, error TEXT)"""))
+            created DOUBLE PRECISION NOT NULL, expires DOUBLE PRECISION, run_id INTEGER, error TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0, claim_id TEXT)"""))
+        columns={column['name'] for column in inspect(c).get_columns('evaluation_jobs')}
+        if 'attempts' not in columns:
+            c.execute(text('ALTER TABLE evaluation_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0'))
+        if 'claim_id' not in columns:
+            c.execute(text('ALTER TABLE evaluation_jobs ADD COLUMN claim_id TEXT'))
         c.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS evaluation_one_active
             ON evaluation_jobs ((1)) WHERE state IN ('queued','running')"""))
         c.execute(text("""CREATE TABLE IF NOT EXISTS evaluation_budget(
@@ -74,7 +103,7 @@ def install(m):
     def evaluations(u=Depends(m.admin)):
         with m.db() as c:
             expire(c)
-            jobs = m.rows(c, 'SELECT id,state,framework,metric,dataset,provider,model,created,run_id,error '
+            jobs = m.rows(c, 'SELECT id,state,framework,metric,dataset,provider,model,created,run_id,error,attempts '
                              'FROM evaluation_jobs ORDER BY created DESC LIMIT 20')
         frameworks = {
             framework: {'version': VERSIONS[framework], 'metrics': [
@@ -84,12 +113,12 @@ def install(m):
                 for key, item in metrics.items()]}
             for framework, metrics in METRICS.items()
         }
-        return {'frameworks': frameworks, 'jobs': jobs, 'execution': 'local_worker',
+        return {'frameworks': frameworks, 'jobs': jobs, 'execution': execution_mode(),
                 'provider': provider_name(), 'model': model_name(),
                 'datasets': {d: sum(case['dataset']==d for case in CASES) for d in DATASETS}}
 
     @m.app.post('/api/admin/qa/evaluations')
-    def queue(request: EvaluationRequest, u=Depends(m.admin)):
+    def queue(request: EvaluationRequest, tasks:BackgroundTasks, u=Depends(m.admin)):
         if request.metric not in METRICS[request.framework]:
             raise HTTPException(422, 'Unsupported framework metric')
         if request.metric in REFUND_METRICS and request.dataset != 'refunds':
@@ -116,4 +145,5 @@ def install(m):
                 ON CONFLICT DO NOTHING"""), values).rowcount
         if not inserted:
             raise HTTPException(409, 'An evaluation already has a reserved worker slot')
-        return {'id': values['id'], 'state': 'queued', 'execution': 'local_worker'}
+        tasks.add_task(dispatch,values['id'])
+        return {'id': values['id'], 'state': 'queued', 'execution': execution_mode()}

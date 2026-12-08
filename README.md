@@ -98,3 +98,9 @@ Version history is in [docs/versions](docs/versions/). Local SQLite backup snaps
 The live Render Free storefront and API use Neon PostgreSQL, Brevo email verification, and Groq chat. Quality Lab queues DeepEval and Ragas on a local worker. Returns use an administrator-approved simulated refund. [Open Shopora on Render](https://shopora-0xlw.onrender.com/) The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)
 
 [AI evaluation architecture](docs/AI_EVALUATION_ARCHITECTURE.md) · [DeepEval validation](docs/DEEPEVAL_VALIDATION_REPORT.md) · [Ragas validation](docs/RAGAS_VALIDATION_REPORT.md)
+
+## Shopora V2
+
+- [Agent and commerce architecture](docs/SHOPORA_V2_ARCHITECTURE.md)
+- [Simulated payments](docs/SIMULATED_PAYMENT_GATEWAY.md) · [Refund approvals](docs/HUMAN_APPROVAL_WORKFLOW.md)
+- [Independent evaluation worker](docs/CLOUD_EVALUATION_WORKER.md) · [Worker security](docs/CLOUD_WORKER_SECURITY.md)

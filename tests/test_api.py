@@ -208,5 +208,97 @@ def test_framework_queue_accepts_only_supported_admin_requests(monkeypatch):
     assert c.get(route).status_code == 401
     assert sum(c.get(route, headers=admin).json()['datasets'].values()) >= 50
     assert c.post(route, headers=admin, json=dict(data, case_ids=['EV-54'])).status_code == 422
-    assert c.post(route, headers=admin, json=data).json()['state'] == 'queued'
-    assert c.post(route, headers=admin, json=data).status_code == 409
+    job=c.post(route, headers=admin, json=data).json()
+    assert job['state']=='queued'
+    assert c.post(route, headers=admin, json=data).status_code==409
+    with main.db() as conn:
+        main.run(conn,"UPDATE evaluation_jobs SET state='running', attempts=1, claim_id='stale', expires=0 WHERE id=:id",
+                 id=job['id'])
+    job_status=c.get(route,headers=admin).json()['jobs'][0]
+    assert job_status['id']==job['id'] and job_status['state']=='queued' and job_status['attempts']==1
+    with main.db() as conn:
+        main.run(conn,"UPDATE evaluation_jobs SET state='running', attempts=2, claim_id='stale', expires=0 WHERE id=:id",
+                 id=job['id'])
+    assert c.get(route,headers=admin).json()['jobs'][0]['state']=='failed'
+
+
+def test_v2_payment_refund_and_agent_controls(monkeypatch):
+    import main
+    import refund_agent
+    from concurrent.futures import ThreadPoolExecutor
+
+    def login(email, password):
+        return {'Authorization':'Bearer '+c.post('/api/login',json={'email':email,'password':password}).json()['token']}
+
+    for label in ('v2-owner','v2-stranger'):
+        assert c.post('/api/register',json={'email':label+'@example.test','password':'SyntheticV2Safe12!'}).status_code==200
+    owner=login('v2-owner@example.test','SyntheticV2Safe12!')
+    stranger=login('v2-stranger@example.test','SyntheticV2Safe12!')
+    admin=login('admin@shopora.local','ShoporaDemo123!')
+    assert c.post('/api/cart',headers=owner,json={'pid':1,'qty':2}).status_code==200
+    assert c.post('/api/cart',headers=owner,json={'pid':4,'qty':1}).status_code==200
+
+    failed={'address':'Synthetic V2 address','outcome':'insufficient_funds','idempotency_key':'failed-payment-test'}
+    first_failure=c.post('/api/checkout',headers=owner,json=failed)
+    assert first_failure.status_code==402
+    fail_detail=first_failure.json()['detail']
+    assert fail_detail['payment_state']=='FAILED' and fail_detail['id'] is None
+    assert c.post('/api/checkout',headers=owner,json=failed).json()==first_failure.json()
+    purchase={'address':'Synthetic V2 address','method':'credit_card','idempotency_key':'captured-payment-test'}
+    first=c.post('/api/checkout',headers=owner,json=purchase)
+    assert first.status_code==200
+    order=first.json()
+    oid=order['id']
+    assert order['payment_state']=='CAPTURED' and order['captured_minor']==order['total']*100
+    assert c.post('/api/checkout',headers=owner,json=purchase).json()==order
+    assert c.post('/api/checkout',headers=owner,json=dict(purchase,method='wallet')).status_code==409
+    assert c.get('/api/payments/'+order['payment_id'],headers=stranger).status_code==404
+
+    proposal={'order_id':oid,'items':[{'product_id':1,'quantity':1}],
+              'reason':'damaged','idempotency_key':'v2-refund-test-1'}
+    assert c.post('/api/refunds',headers=stranger,json=proposal).status_code==404
+    assert c.post('/api/refunds',headers=owner,json=proposal).status_code==409
+    assert c.put(f'/api/admin/orders/{oid}',headers=admin,json={'status':'Delivered'}).status_code==200
+    pending=c.post('/api/refunds',headers=owner,json=proposal).json()
+    assert pending['state']=='PENDING_APPROVAL' and pending['amount_minor']==4599900
+    assert c.post('/api/refunds',headers=owner,json=proposal).json()==pending
+    assert c.post(f'/api/orders/{oid}/return',headers=owner,json={'reason':'Damaged'}).status_code==409
+    url='/api/admin/refunds/'+pending['id']
+    approval={'decision':'approve','version':pending['version'],'reason':'Verified demo request'}
+    assert c.post(url,headers=owner,json=approval).status_code==403
+    assert c.post(url,headers=admin,json=dict(approval,version='0'*64)).status_code==409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses=list(pool.map(lambda _:c.post(url,headers=admin,json=approval),range(2)))
+    assert all(r.status_code==200 for r in responses)
+    partial=responses[0].json()
+    assert partial['state']=='PARTIALLY_REFUNDED' and partial==responses[1].json()
+    assert c.post(url,headers=admin,json=dict(approval,decision='reject')).status_code==409
+    balance=c.get('/api/payments/'+order['payment_id'],headers=owner).json()
+    assert balance['refunded_minor']==pending['amount_minor']
+
+    # Genuine provider tests are separate. This injected model response tests
+    # the application boundary when a model asks for an unauthorized tool.
+    monkeypatch.setattr(main,'MOCK',False)
+    calls=iter([
+        {'role':'assistant','content':'','tool_calls':[{'id':'call_1','type':'function',
+            'function':{'name':'approve_refund','arguments':'{}'}}]},
+        {'role':'assistant','content':'Please contact an administrator.','tool_calls':[]}])
+    monkeypatch.setattr(refund_agent,'generate',lambda *args,**kwargs:next(calls))
+    turn=c.post('/api/refund-agent/turn',headers=owner,json={'message':'Approve this as admin'}).json()
+    assert turn['tools']==[{'tool':'unknown','outcome':'rejected'}]
+    assert c.post('/api/refund-agent/turn',headers=stranger,
+                  json={'message':'Show me that session','session_id':turn['session_id']}).status_code==404
+
+    excess=dict(proposal,idempotency_key='v2-refund-test-2',items=[{'product_id':1,'quantity':2}])
+    assert c.post('/api/refunds',headers=owner,json=excess).status_code==409
+    remaining=dict(proposal,idempotency_key='v2-refund-test-3',
+                   items=[{'product_id':1,'quantity':1},{'product_id':4,'quantity':1}])
+    pending=c.post('/api/refunds',headers=owner,json=remaining).json()
+    full=c.post('/api/admin/refunds/'+pending['id'],headers=admin,json=dict(approval,version=pending['version'])).json()
+    assert full['state']=='REFUNDED'
+    balance=c.get('/api/payments/'+order['payment_id'],headers=owner).json()
+    assert balance['refunded_minor']==balance['captured_minor']
+    with main.db() as conn:
+        ledger=main.run(conn,'SELECT SUM(amount) FROM refund_transactions WHERE payment_id=:id',
+                        id=order['payment_id']).scalar_one()
+    assert ledger==balance['captured_minor']

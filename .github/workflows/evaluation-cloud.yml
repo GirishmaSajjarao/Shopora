@@ -1,0 +1,82 @@
+name: Shopora cloud evaluation
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Optional queued job ID'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: shopora-production-evaluation
+  cancel-in-progress: false
+
+jobs:
+  evaluation:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: shopora-evaluations
+    env:
+      SHOPORA_AI_PROVIDER: groq
+      GROQ_MODEL: openai/gpt-oss-20b
+      GEMINI_INTERVAL_SECONDS: '8'
+      SHOPORA_EVAL_DAILY_REQUEST_BUDGET: '80'
+      SHOPORA_EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      DEEPEVAL_TELEMETRY_OPT_OUT: 'YES'
+      RAGAS_DO_NOT_TRACK: 'true'
+      JOB_ID: ${{ inputs.job_id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check trusted queue
+        id: queue
+        env:
+          DATABASE_URL: ${{ secrets.WORKER_DATABASE_URL }}
+        run: |
+          python -m pip install 'psycopg[binary]==3.2.13'
+          python - <<'PY'
+          import os
+          import re
+
+          import psycopg
+
+          job = os.getenv('JOB_ID', '')
+          if job and not re.fullmatch(r'[0-9a-f]{32}', job):
+              raise SystemExit('Invalid job ID')
+          try:
+              with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=10) as conn:
+                  queued = conn.execute(
+                      "SELECT EXISTS(SELECT 1 FROM evaluation_jobs WHERE "
+                      "(state='queued' AND (%s='' OR id=%s)) OR "
+                      "(state='running' AND expires<EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)))",
+                      (job, job),
+                  ).fetchone()[0]
+          except psycopg.Error:
+              raise SystemExit('Cloud worker queue connection failed') from None
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              print('queued=' + str(queued).lower(), file=f)
+          PY
+      - name: Install full framework and CPU embeddings
+        if: steps.queue.outputs.queued == 'true'
+        run: python -m pip install -r backend/requirements.txt -r backend/requirements-eval.txt -r backend/requirements-embeddings.txt
+      - name: Execute at most one production evaluation
+        if: steps.queue.outputs.queued == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.WORKER_DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.WORKER_GROQ_API_KEY }}
+        run: |
+          if [ -n "$JOB_ID" ]; then
+            python backend/evaluation_worker.py --once --job "$JOB_ID"
+          else
+            python backend/evaluation_worker.py --once
+          fi

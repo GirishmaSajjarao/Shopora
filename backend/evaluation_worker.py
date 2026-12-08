@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -198,23 +199,27 @@ def execute(job):
         checks.append({'name':f'{case_id}: {case["title"]}', 'case_id':case_id, 'expected':case['reference'],
                        'actual':case['answer'], 'metric':metric, 'score':score, 'threshold':threshold,
                        'passed':passed, 'status':status, 'reason':reason,
-                       'expected_pass':case['expected_pass'],
+                       'expected_pass':case['expected_pass'],'input':case['question'],'retrieved_context':case['context'],
+                       'expected_tool_calls':case['expected_tools'],'actual_tool_calls':case['tools'],
                        'latency_ms':round((time.monotonic()-tick)*1000),
                        'tokens':after['tokens']-before['tokens'], 'requests':after['requests']-before['requests']})
-    return {'type':f'{framework} evaluation (local worker)', 'suite':framework, 'framework':framework,
+    execution = 'github_actions' if os.getenv('GITHUB_ACTIONS')=='true' else 'local_worker'
+    return {'type':f'{framework} evaluation ({execution})', 'suite':framework, 'framework':framework,
             'framework_version':version, 'dataset':job['dataset'], 'metric':metric, 'definition':definition,
-            'model':job['model'], 'provider':job['provider'], 'execution':'local_worker',
+            'model':job['model'], 'provider':job['provider'], 'execution':execution,'execution_id':os.getenv('GITHUB_RUN_ID'),
+            'queue_wait_ms':max(0,round((time.time()-job.get('created',time.time()))*1000)-round((time.monotonic()-start)*1000)),
             'evaluation_mode':mode, 'embedding_model':embedding, 'embedding_provider':'fastembed' if embedding else None,
             'worker_peak_mib':peak_mib(),
             'duration_ms':round((time.monotonic()-start)*1000), 'checks':checks}
 
 
-def work(engine):
+def work(engine, job_id=None):
     with engine.begin() as c:
         expire(c)
-        job = c.execute(text("SELECT * FROM evaluation_jobs WHERE state='queued' AND provider=:provider AND model=:model "
+        job = c.execute(text("SELECT * FROM evaluation_jobs WHERE state='queued' AND provider=:provider AND model=:model " +
+                             ("AND id=:id " if job_id else "") +
                              "ORDER BY created LIMIT 1 FOR UPDATE SKIP LOCKED"),
-                        {'provider':provider_name(),'model':model_name()}).mappings().first()
+                        {'provider':provider_name(),'model':model_name(),'id':job_id}).mappings().first()
         if not job:
             return False
         day = datetime.now(timezone.utc).date().isoformat()
@@ -229,8 +234,10 @@ def work(engine):
             c.execute(text("UPDATE evaluation_jobs SET state='failed',error='Worker daily budget exhausted' WHERE id=:id"),
                       {'id':job['id']})
             return True
-        c.execute(text("UPDATE evaluation_jobs SET state='running',expires=:expires WHERE id=:id"),
-                  {'id':job['id'],'expires':time.time()+TIMEOUT_SECONDS+15})
+        claim_id=uuid.uuid4().hex
+        c.execute(text("UPDATE evaluation_jobs SET state='running',expires=:expires,"
+                       "attempts=attempts+1,claim_id=:claim,error=NULL WHERE id=:id"),
+                  {'id':job['id'],'expires':time.time()+TIMEOUT_SECONDS+15,'claim':claim_id})
     try:
         proc = subprocess.run([sys.executable, __file__, '--child'], input=json.dumps(dict(job)),
                               text=True, capture_output=True, timeout=TIMEOUT_SECONDS,
@@ -245,11 +252,12 @@ def work(engine):
         result = None
         error = 'Evaluator could not produce a valid report.'
     with engine.begin() as c:
-        status = c.execute(text("SELECT state FROM evaluation_jobs WHERE id=:id FOR UPDATE"),
-                           {'id':job['id']}).scalar_one()
-        if status != 'running':
+        status = c.execute(text("SELECT state,claim_id FROM evaluation_jobs WHERE id=:id FOR UPDATE"),
+                           {'id':job['id']}).one()
+        if status != ('running',claim_id):
             return True
         if result:
+            result['attempt']=job['attempts']+1
             report = c.execute(text('INSERT INTO qa(results) VALUES(:result) RETURNING id'),
                                {'result':json.dumps(result, allow_nan=False)}).scalar_one()
             invalid = {'unsupported','provider_error','execution_error'}
@@ -264,9 +272,12 @@ def work(engine):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--job', help='Only claim the specified validated job ID')
     parser.add_argument('--once', action='store_true', help='Process at most one queued batch')
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.job and (len(args.job) != 32 or any(c not in '0123456789abcdef' for c in args.job)):
+        raise SystemExit('Invalid job ID')
     if args.child:
         payload = json.load(sys.stdin)
         with contextlib.redirect_stdout(sys.stderr):
@@ -278,8 +289,10 @@ if __name__ == '__main__':
             raise SystemExit('The evaluation worker requires a TLS PostgreSQL URL')
         engine = create_engine(url, pool_pre_ping=True, connect_args={'connect_timeout':10,'prepare_threshold':None})
         while True:
-            finished = work(engine)
+            finished = work(engine,args.job)
             if args.once:
+                break
+            if args.job:
                 break
             if not finished:
                 time.sleep(4)

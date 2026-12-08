@@ -16,6 +16,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 from cloud_storage import ephemeral_enabled, validate_database_url
+import commerce_v2
+import refund_agent
 from returns_v1 import POLICY as RETURN_POLICY, install as install_returns
 from gemini_v5 import PROVIDERS, generate, provider_name, usage
 
@@ -148,7 +150,12 @@ init()
 EMAIL_REQUIRED=os.getenv('EMAIL_VERIFICATION_REQUIRED','true').lower()=='true'
 class Credentials(BaseModel): email:str=Field(max_length=254); password:str=Field(min_length=8,max_length=128)
 class Item(BaseModel): pid:int; qty:int=Field(default=1,ge=0,le=99)
-class Checkout(BaseModel): address:str=Field(min_length=5); success:bool=True
+class Checkout(BaseModel):
+    address: str = Field(min_length=5,max_length=800)
+    success: bool = True
+    method: commerce_v2.PaymentMethod = 'upi'
+    outcome: commerce_v2.PaymentOutcome = 'success'
+    idempotency_key: str | None = Field(default=None,min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
 class Product(BaseModel): name:str; category:str; price:int=Field(gt=0); stock:int=Field(ge=0); description:str=''
 class Question(BaseModel): question:str=Field(min_length=1,max_length=2000)
 class Status(BaseModel): status:str
@@ -335,23 +342,15 @@ def wish(a:Item,u=Depends(user)):
     return {'ok':True}
 @app.post('/api/checkout')
 def checkout(a:Checkout,u=Depends(user)):
-    if not a.success:raise HTTPException(402,'Simulated payment failed')
-    with db() as c:
-        if POSTGRES:
-            run(c, 'SELECT id FROM users WHERE id=:u FOR UPDATE', u=u['id'])
-        items=rows(c,'SELECT products.*,cart.qty FROM cart JOIN products ON products.id=cart.pid WHERE uid=:u ORDER BY products.id',u=u['id'])
-        if not items:raise HTTPException(400,'Empty cart')
-        for p in items:
-            if run(c,'UPDATE products SET stock=stock-:q WHERE id=:i AND stock>=:q',q=p['qty'],i=p['id']).rowcount!=1:raise HTTPException(409,'Insufficient stock')
-        total=sum(p['price']*p['qty'] for p in items); ref=secrets.token_hex(8)
-        oid=run(c,"INSERT INTO orders(uid,total,status,items,address,reference) VALUES(:u,:t,'Order Placed',:i,:a,:r) RETURNING id",u=u['id'],t=total,i=json.dumps(items),a=a.address,r=ref).scalar_one()
-        run(c,'DELETE FROM cart WHERE uid=:u',u=u['id'])
-    return {'id':oid,'total':total,'reference':ref,'payment':'simulated'}
+    payment = commerce_v2.checkout(sys.modules[__name__],a,u['id'])
+    if payment['outcome']!='success':
+        raise HTTPException(402, {'message':'Simulated payment '+payment['outcome'], **payment})
+    return payment
 @app.get('/api/orders')
 def orders(u=Depends(user)):
     with db() as c:
-        return rows(c, 'SELECT o.*,r.state AS return_state,r.refund_amount FROM orders o '
-                    'LEFT JOIN order_returns r ON r.order_id=o.id WHERE o.uid=:u ORDER BY o.id DESC', u=u['id'])
+        return rows(c, 'SELECT o.*,r.state AS return_state,r.refund_amount,p.id AS payment_id,p.state AS payment_state FROM orders o '
+                    'LEFT JOIN order_returns r ON r.order_id=o.id LEFT JOIN payments p ON p.order_id=o.id WHERE o.uid=:u ORDER BY o.id DESC', u=u['id'])
 @app.get('/api/admin/overview')
 def overview(u=Depends(admin)):
     with db() as c:return {'orders':rows(c,'SELECT id,total,status,created FROM orders ORDER BY id DESC'),'products':rows(c,'SELECT * FROM products'),'customers':rows(c,"SELECT count(*) AS count FROM users WHERE role='customer'")[0]['count'],'revenue':rows(c,"SELECT coalesce(sum(total),0) AS total FROM orders WHERE status NOT IN ('Cancelled','Refunded')")[0]['total']}
@@ -367,6 +366,10 @@ def update_product(pid:int,p:Product,u=Depends(admin)):
 def status(oid:int,s:Status,u=Depends(admin)):
     if s.status not in ['Order Placed','Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded']:raise HTTPException(400,'Invalid status')
     with db() as c:
+        commerce_v2.lock_order(sys.modules[__name__],c,oid)
+        payment = rows(c,'SELECT state FROM payments WHERE order_id=:id',id=oid)
+        if payment and (payment[0]['state']=='REFUNDED' or s.status in ('Refunded','Cancelled')):
+            raise HTTPException(409,'Use a simulated transaction workflow for this order')
         changed = run(c, "UPDATE orders SET status=:s WHERE id=:i AND NOT EXISTS "
                       "(SELECT 1 FROM order_returns WHERE order_id=:i AND "
                       "((state='refunded' AND :s<>'Refunded') OR (state='pending' AND :s='Refunded')))",
@@ -375,6 +378,9 @@ def status(oid:int,s:Status,u=Depends(admin)):
             if not rows(c, 'SELECT id FROM orders WHERE id=:i', i=oid):
                 raise HTTPException(404, 'Not found')
             raise HTTPException(409, 'Use the return review queue to resolve this order')
+        if s.status=='Delivered':
+            run(c,'INSERT INTO demo_deliveries VALUES(:id,:stamp) ON CONFLICT(order_id) DO NOTHING',
+                id=oid,stamp=commerce_v2.now().isoformat())
     return {'ok':True}
 from retrieval import retrieve
 @app.get('/api/admin/llm-usage')
@@ -530,6 +536,8 @@ from quality_v3 import install
 from evaluation_queue import install as install_evaluations
 install(sys.modules[__name__])
 install_returns(sys.modules[__name__])
+commerce_v2.install(sys.modules[__name__])
+refund_agent.install(sys.modules[__name__])
 install_evaluations(sys.modules[__name__])
 
 if STOREFRONT_DIR:

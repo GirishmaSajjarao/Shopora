@@ -26,3 +26,5 @@ The public site queued and stored these jobs. The model and framework ran on the
 Negative control failures are expected. The case label describes the fixture. Individual metrics use different parts of the fixture.
 Agent Goal Accuracy returned 0.000 on EV-43. The reference-based judge did not credit the synthetic tool trace and response with accomplishing the goal. That result is retained as a failed case.
 FastEmbed 0.9.1 used the CPU model BAAI/bge-small-en-v1.5 for the three embedding metrics. Groq provided text generation for applicable metrics.
+
+The V2 cloud worker installs FastEmbed and the pinned Ragas framework in its GitHub Actions job. [Worker](CLOUD_EVALUATION_WORKER.md)

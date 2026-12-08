@@ -135,3 +135,5 @@ The Quality Lab adds a bounded evaluation queue and 54 synthetic cases. The Retu
 - Reports 2 through 7 and the existing administrator session survived safe Render deployment `dep-dcc5u3ff3r2c73bbkhfg`. All four export formats downloaded successfully. The live Returns test verified OTP, eligibility, full simulated refund amount, administrator approval, duplicate prevention, and the customer's order history.
 - Peak workstation working set across the separate worker jobs was 391.3 MiB. The resource-capped Render Free Docker smoke reached 71 MiB peak. Render runs the storefront and queue. The full frameworks and optional CPU embedding model execute outside its 512 MB limit.
 - The live Playwright smoke verified administrator login, the Returns section and DeepEval/Ragas selectors. Offline CI passed PostgreSQL persistence, 18 workspace Python tests, 22 isolated backend checks, Promptfoo and Playwright. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48145602508)
+
+V2 acceptance evidence is recorded under the deployment checkpoint. [V2 architecture](SHOPORA_V2_ARCHITECTURE.md)

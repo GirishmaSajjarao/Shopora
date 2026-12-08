@@ -34,12 +34,16 @@ def install(m):
         if u['role'] != 'customer':
             raise HTTPException(403, 'Customer required')
         with m.db() as c:
+            m.run(c,'UPDATE orders SET id=id WHERE id=:id AND uid=:uid',id=order_id,uid=u['id'])
             order = m.rows(c, 'SELECT status FROM orders WHERE id=:id AND uid=:uid', id=order_id, uid=u['id'])
             if not order:
                 raise HTTPException(404, 'Order not found')
             existing = m.rows(c, f'SELECT {customer_fields} FROM order_returns WHERE order_id=:id', id=order_id)
             if existing:
                 return existing[0]
+            if m.rows(c,"SELECT id FROM refund_requests WHERE order_id=:id AND state IN "
+                      "('PENDING_APPROVAL','PARTIALLY_REFUNDED','REFUNDED')",id=order_id):
+                raise HTTPException(409,'Use the recorded V2 refund workflow')
             if order[0]['status'] != 'Delivered':
                 raise HTTPException(409, 'Only delivered orders are eligible for a return')
             m.run(c, """INSERT INTO order_returns(order_id,reason,note,state,requested_at)
@@ -59,6 +63,7 @@ def install(m):
     def review_return(order_id: int, decision: Decision, u=Depends(m.admin)):
         state = 'refunded' if decision.action == 'approve' else 'declined'
         with m.db() as c:
+            m.run(c,'UPDATE orders SET id=id WHERE id=:id',id=order_id)
             changed = m.run(c, """UPDATE order_returns SET state=:state,reviewer=:reviewer,
                                   resolved_at=:timestamp WHERE order_id=:id AND state='pending'""",
                             state=state, reviewer=u['id'], id=order_id,
@@ -76,6 +81,17 @@ def install(m):
                                id=order_id).scalar_one_or_none()
                 if amount is None:
                     raise HTTPException(409, 'Order is no longer eligible for a refund')
+                payment = m.rows(c,'SELECT id,captured,refunded FROM payments WHERE order_id=:id',id=order_id)
+                if payment:
+                    record=payment[0]
+                    if record['refunded'] or record['captured']!=amount*100:
+                        raise HTTPException(409,'Payment balance changed')
+                    timestamp=datetime.now(timezone.utc).isoformat()
+                    m.run(c,"UPDATE payments SET refunded=captured,state='REFUNDED',updated=:stamp WHERE id=:id",
+                          id=record['id'],stamp=timestamp)
+                    m.run(c,'UPDATE payment_items SET returned=quantity WHERE order_id=:id',id=order_id)
+                    m.run(c,"INSERT INTO payment_events VALUES(:event,:id,'REFUNDED',:amount,:stamp)",
+                          event=f'legacy_refund_{order_id}',id=record['id'],amount=amount*100,stamp=timestamp)
                 m.run(c, 'UPDATE order_returns SET refund_amount=:amount WHERE order_id=:id',
                       amount=amount, id=order_id)
             return m.rows(c, 'SELECT * FROM order_returns WHERE order_id=:id', id=order_id)[0]

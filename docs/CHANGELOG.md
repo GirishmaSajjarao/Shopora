@@ -27,3 +27,7 @@
 - Added project-relative storefront assets, a GitHub Pages portfolio catalogue, and optional hosted HTTPS API connectivity.
 
 - Added a single-origin Render Blueprint, cloud container stage, deployment guardrails, and network-isolated cloud smoke tests.
+
+## V2
+
+Added tool-calling refund assistance, simulated payment and refund accounting, approval-bound proposals, and an independent GitHub Actions evaluation workflow.
