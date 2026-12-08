@@ -167,3 +167,46 @@ def test_https_otp_providers(monkeypatch):
         main.send_code('recipient@example.test', '123456')
     assert error.value.status_code == 503
     assert '123456' not in error.value.detail and 'synthetic-brevo' not in error.value.detail
+
+
+def test_return_lifecycle_and_order_isolation():
+    admin = {'Authorization': 'Bearer ' + c.post('/api/login', json={
+        'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+
+    def customer(label):
+        identity = {'email':f'{label}@example.test','password':'SyntheticReturn12!'}
+        assert c.post('/api/register', json=identity).status_code == 200
+        return {'Authorization':'Bearer ' + c.post('/api/login', json=identity).json()['token']}
+
+    owner, stranger = customer('return-owner'), customer('return-stranger')
+    assert c.post('/api/cart', headers=owner, json={'pid':1,'qty':1}).status_code == 200
+    result = c.post('/api/checkout', headers=owner, json={'address':'Synthetic address'})
+    oid = result.json()['id']
+    route = f'/api/orders/{oid}/return'
+    reason = {'reason':'Damaged'}
+    assert c.post(route, headers=stranger, json=reason).status_code == 404
+    assert c.post(route, headers=owner, json=reason).status_code == 409
+    assert c.put(f'/api/admin/orders/{oid}', headers=admin, json={'status':'Delivered'}).status_code == 200
+    pending = c.post(route, headers=owner, json=reason).json()
+    assert pending['state'] == 'pending'
+    assert c.post(route, headers=owner, json=reason).json() == pending
+    action = f'/api/admin/returns/{oid}'
+    assert c.post(action, headers=owner, json={'action':'approve'}).status_code == 403
+    refund = c.post(action, headers=admin, json={'action':'approve'}).json()
+    assert refund['state'] == 'refunded' and refund['refund_amount'] == result.json()['total']
+    assert c.post(action, headers=admin, json={'action':'approve'}).json() == refund
+    assert c.post(action, headers=admin, json={'action':'decline'}).status_code == 409
+
+
+def test_framework_queue_accepts_only_supported_admin_requests(monkeypatch):
+    import main
+    monkeypatch.setattr(main, 'MOCK', False)
+    admin = {'Authorization': 'Bearer ' + c.post('/api/login', json={
+        'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    route = '/api/admin/qa/evaluations'
+    data = {'framework':'ragas','metric':'faithfulness','dataset':'catalogue','case_ids':['EV-01']}
+    assert c.get(route).status_code == 401
+    assert sum(c.get(route, headers=admin).json()['datasets'].values()) >= 50
+    assert c.post(route, headers=admin, json=dict(data, case_ids=['EV-54'])).status_code == 422
+    assert c.post(route, headers=admin, json=data).json()['state'] == 'queued'
+    assert c.post(route, headers=admin, json=data).status_code == 409

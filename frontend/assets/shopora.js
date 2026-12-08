@@ -423,10 +423,24 @@ const showWish=act(async()=>{
 const removeWish=act(async id=>{await api('wishlist','POST',{pid:id,qty:0});await showWish();});
 const showOrders=act(async()=>{
     const orders=await api('orders');
-    render('<h1>Order history</h1>'+(orders.map(o=>`<div class="card bag-item"><div><strong>#${o.id}</strong></div><div><strong>${esc(o.status)}</strong><p>${money(o.total)} · ${esc(o.created)}</p></div></div>`).join('')||'<div class="empty">You have no orders yet.</div>'));
+    render('<h1>Order history</h1>'+(orders.map(o=>`<div class="card bag-item">
+        <div><strong>#${o.id}</strong></div><div><strong>${esc(o.status)}</strong><p>${money(o.total)} ? ${esc(o.created)}</p>
+        ${o.return_state?`<p>Return: ${esc(o.return_state)}${o.return_state==='refunded'?' ? '+money(o.refund_amount)+' simulated refund':''}</p>`:
+        o.status==='Delivered'?`<details><summary>Request a return</summary><form onsubmit="event.preventDefault();requestReturn(${o.id},this)">
+        <label>Reason <select name="reason"><option>Damaged</option><option>Wrong item</option><option>No longer needed</option><option>Other</option></select></label>
+        <label>Note <input name="note" maxlength="500"></label><button>Send for approval</button></form></details>`:''}</div></div>`).join('')||'<div class="empty">You have no orders yet.</div>'));
+});
+const requestReturn=act(async(id,form)=>{
+    const data=new FormData(form);
+    await api('orders/'+id+'/return','POST',{reason:data.get('reason'),note:data.get('note')});
+    await showOrders();
+});
+const reviewReturn=act(async(id,action)=>{
+    await api('admin/returns/'+id,'POST',{action});
+    await adminPage();
 });
 const adminPage=act(async()=>{
-    const data=await api('admin/overview');
+    const [data,returns]=await Promise.all([api('admin/overview'),api('admin/returns')]);
     const grouped=Object.entries(data.orders.reduce((counts,order)=>{
         counts[order.status]=(counts[order.status]||0)+1;
         return counts;
@@ -434,7 +448,7 @@ const adminPage=act(async()=>{
     const lowStock=data.products.filter(product=>product.stock<5);
     const categories=[...new Set(data.products.map(product=>product.category))].sort();
     render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Shopora admin</h2>
-        <a href="#admin-overview">Overview</a><a href="#admin-inventory">Inventory</a><a href="#admin-orders">Orders</a>
+        <a href="#admin-overview">Overview</a><a href="#admin-inventory">Inventory</a><a href="#admin-orders">Orders</a><a href="#admin-returns">Returns</a>
         <button onclick="openAssistant('admin')">Admin AI</button><button onclick="qaPage()">QA dashboard</button>
         <button onclick="providerStatus()">Provider usage</button><button onclick="logout()">Sign out</button>
     </aside><div><section id="admin-overview"><h1>Administration</h1>
@@ -459,6 +473,14 @@ const adminPage=act(async()=>{
         ${data.orders.map(order=>`<div class="card">#${order.id} ? ${money(order.total)} ? ${esc(order.status)}
           <select aria-label="Update order ${order.id}" onchange="setStatus(${order.id},this.value)"><option disabled selected>Update status</option>
           ${['Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded'].map(status=>`<option>${status}</option>`).join('')}</select></div>`).join('')||'<p>No orders recorded.</p>'}
+    </section><section id="admin-returns"><h2>Return requests</h2>
+      ${returns.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3>
+      <p>${esc(item.reason)} ? ${esc(item.state)} ? ${money(item.total)}</p>
+      ${item.note?`<p>${esc(item.note)}</p>`:''}
+      ${item.state==='pending'?`<div class="suite-actions">
+        <button onclick="reviewReturn(${item.order_id},'approve')">Approve simulated refund</button>
+        <button class="secondary" onclick="reviewReturn(${item.order_id},'decline')">Decline return</button>
+      </div>`:item.state==='refunded'?`<p>Simulated refund: ${money(item.refund_amount)}</p>`:''}</article>`).join('')||'<p>No return requests.</p>'}
     </section></div></div>`);
     const filterInventory=()=>{
         const category=$('adminCategory').value;
@@ -511,8 +533,8 @@ async function openQaReport(id,page){
     if(report){report.open=true;report.scrollIntoView();}
 }
 const qaPage=act(async()=>{
-    const [history,provider,capabilities]=await Promise.all([
-        api('admin/qa'),api('admin/llm-usage'),api('admin/qa/capabilities')
+    const [history,provider,capabilities,evaluations]=await Promise.all([
+        api('admin/qa'),api('admin/llm-usage'),api('admin/qa/capabilities'),api('admin/qa/evaluations')
     ]);
     const records=history.map(run=>({run,data:JSON.parse(run.results)}));
     const checks=records.flatMap(record=>record.data.checks);
@@ -532,6 +554,20 @@ const qaPage=act(async()=>{
     <div class="card">AI requests<h2>${provider.requests}</h2><small>${provider.tokens} tokens since startup</small></div>
     </div>
     <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
+    <section class="card"><h2>DeepEval and Ragas</h2>
+    <p>Local evaluation worker ? ${esc(evaluations.provider)} ? ${esc(evaluations.model)}</p>
+    <form class="qa-batch" id="workerEvaluation">
+        <label>Framework <select id="workerFramework">${Object.entries(evaluations.frameworks).map(([key,value])=>`<option value="${esc(key)}">${esc(key==='deepeval'?'DeepEval':'Ragas')} ${esc(value.version)}</option>`).join('')}</select></label>
+        <label>Dataset <select id="workerDataset">${Object.entries(evaluations.datasets).map(([key,value])=>`<option value="${esc(key)}">${esc(key)} (${value} cases)</option>`).join('')}</select></label>
+        <label>Metric <select id="workerMetric"></select></label>
+        <label>First case <input id="workerOffset" type="number" min="1" value="1" required></label>
+        <label>Cases <input id="workerLimit" type="number" min="1" max="3" value="1" required></label>
+        <button>Queue evaluation</button><button class="secondary" type="button" onclick="qaPage()">Refresh</button>
+    </form><p id="workerMetricDefinition"></p>
+    ${evaluations.jobs.map(job=>`<p><strong>${esc(job.framework)} ? ${esc(job.metric)}</strong> ? ${esc(job.dataset)} ? ${esc(job.state)}
+        ${job.error?' ? '+esc(job.error):''}
+        ${job.run_id&&records.some(record=>record.run.id===job.run_id)?`<button class="secondary" onclick="openQaReport(${job.run_id},${Math.floor(records.findIndex(record=>record.run.id===job.run_id)/10)})">View report</button>`:''}</p>`).join('')||'<p>No worker jobs yet.</p>'}
+    </section>
     <h2>Evaluation suites</h2><div class="suite-grid">
     ${qaSuites.map(([key,name,description,label,match])=>{
         const unavailable=capabilities.unavailable_suites.includes(key);
@@ -545,11 +581,32 @@ const qaPage=act(async()=>{
     }).join('')}</div>
     <div class="sectionhead"><h2>Execution progress</h2><button class="secondary" onclick="refreshJobs()">Refresh progress</button></div><div class="card" id="jobstatus" aria-live="polite"></div>
     <h2>Recent pass rates</h2><div class="card order-chart">${records.slice(0,8).map(({run,data})=>{const total=data.checks.length,passed=data.checks.filter(t=>t.passed).length;return `<div><span>#${run.id} · ${esc(data.type)}</span><meter aria-label="Run ${run.id} pass rate" min="0" max="${total||1}" value="${passed}"></meter><strong>${percent(passed,total)}</strong></div>`;}).join('')||'<p>No completed evaluations.</p>'}</div>
-    <h2 id="evaluation-history">Evaluation history</h2><div class="qa-result-tools"><label>Search results <input id="qaKeyword" type="search"></label><label>Outcome <select id="qaStatus"><option value="">All results</option>${['passed','failed','provider_error','execution_error','skipped','cancelled'].map(x=>`<option value="${x}">${esc(statusText(x))}</option>`).join('')}</select></label><label>Sort <select id="qaSort"><option value="">Test order</option><option value="latency">Longest latency</option><option value="score">Highest score</option></select></label></div>
+    <h2 id="evaluation-history">Evaluation history</h2><div class="qa-result-tools"><label>Search results <input id="qaKeyword" type="search"></label><label>Outcome <select id="qaStatus"><option value="">All results</option>${['passed','failed','provider_error','execution_error','unsupported','skipped','cancelled'].map(x=>`<option value="${x}">${esc(statusText(x))}</option>`).join('')}</select></label><label>Sort <select id="qaSort"><option value="">Test order</option><option value="latency">Longest latency</option><option value="score">Highest score</option></select></label></div>
     ${pageCount>1?`<nav class="pagination" aria-label="Report pages"><button class="secondary" onclick="changeReportPage(-1)" ${qaReportPage===0?'disabled':''}>Previous reports</button><span>Page ${qaReportPage+1} / ${pageCount}</span><button class="secondary" onclick="changeReportPage(1)" ${qaReportPage===pageCount-1?'disabled':''}>Next reports</button></nav>`:''}
     ${activeResults.map(({run,data},index)=>`<details class="card qa-report" id="report-${run.id}" ${index===0?'open':''}><summary><strong>Run #${run.id} · ${esc(data.type)}</strong> <small>${esc(run.created)}</small></summary>
+    ${data.execution?`<p>${esc(data.framework)} ${esc(data.framework_version)} ? ${esc(data.dataset)} ? ${esc(data.model)} ? ${esc(statusText(data.evaluation_mode))} ? peak ${esc(data.worker_peak_mib??'unmeasured')} MiB</p><p>${esc(data.definition)}</p>`:''}
     <div class="suite-actions">${['csv','pdf','xlsx','json'].map(format=>`<button class="secondary" onclick="downloadReport(${run.id},'${format}')">${format==='xlsx'?'Excel':format.toUpperCase()}</button>`).join('')}</div>
     <div class="tablewrap"><table><thead><tr><th>Test case</th><th>Metric</th><th>Outcome</th><th>Latency (ms)</th><th>Evaluation</th></tr></thead><tbody id="qaRows-${run.id}"></tbody></table></div></details>`).join('')||'<div class="empty">No evaluation reports yet.</div>'}</div></div>`);
+    const updateWorkerDefinition=()=>{
+        const metric=evaluations.frameworks[$('workerFramework').value].metrics.find(item=>item.id===$('workerMetric').value);
+        $('workerMetricDefinition').textContent=metric?metric.definition+(metric.embeddings?' Requires local Ollama embeddings.':''):'';
+    };
+    const updateWorkerMetric=()=>{
+        const metrics=evaluations.frameworks[$('workerFramework').value].metrics.filter(item=>!item.refunds_only||$('workerDataset').value==='refunds');
+        $('workerMetric').innerHTML=metrics.map(item=>`<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
+        $('workerOffset').max=evaluations.datasets[$('workerDataset').value];
+        updateWorkerDefinition();
+    };
+    $('workerFramework').addEventListener('change',updateWorkerMetric);
+    $('workerDataset').addEventListener('change',updateWorkerMetric);
+    $('workerMetric').addEventListener('change',updateWorkerDefinition);
+    $('workerEvaluation').addEventListener('submit',act(async event=>{
+        event.preventDefault();
+        await api('admin/qa/evaluations','POST',{framework:$('workerFramework').value,metric:$('workerMetric').value,
+            dataset:$('workerDataset').value,offset:Number($('workerOffset').value)-1,limit:Number($('workerLimit').value)});
+        await qaPage();
+    }));
+    updateWorkerMetric();
     function refreshRows(){
         for(const record of activeResults){
             $('qaRows-'+record.run.id).innerHTML=reportRows(record,$('qaKeyword').value,$('qaStatus').value,$('qaSort').value)||'<tr><td colspan="5">No cases match the filters.</td></tr>';

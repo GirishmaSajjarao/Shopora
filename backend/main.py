@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 from cloud_storage import ephemeral_enabled, validate_database_url
+from returns_v1 import POLICY as RETURN_POLICY, install as install_returns
 from gemini_v5 import PROVIDERS, generate, provider_name, usage
 
 DB = os.getenv('DATABASE_URL', 'sqlite:///./shopora.db')
@@ -348,7 +349,9 @@ def checkout(a:Checkout,u=Depends(user)):
     return {'id':oid,'total':total,'reference':ref,'payment':'simulated'}
 @app.get('/api/orders')
 def orders(u=Depends(user)):
-    with db() as c:return rows(c,'SELECT * FROM orders WHERE uid=:u ORDER BY id DESC',u=u['id'])
+    with db() as c:
+        return rows(c, 'SELECT o.*,r.state AS return_state,r.refund_amount FROM orders o '
+                    'LEFT JOIN order_returns r ON r.order_id=o.id WHERE o.uid=:u ORDER BY o.id DESC', u=u['id'])
 @app.get('/api/admin/overview')
 def overview(u=Depends(admin)):
     with db() as c:return {'orders':rows(c,'SELECT id,total,status,created FROM orders ORDER BY id DESC'),'products':rows(c,'SELECT * FROM products'),'customers':rows(c,"SELECT count(*) AS count FROM users WHERE role='customer'")[0]['count'],'revenue':rows(c,"SELECT coalesce(sum(total),0) AS total FROM orders WHERE status NOT IN ('Cancelled','Refunded')")[0]['total']}
@@ -364,7 +367,14 @@ def update_product(pid:int,p:Product,u=Depends(admin)):
 def status(oid:int,s:Status,u=Depends(admin)):
     if s.status not in ['Order Placed','Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded']:raise HTTPException(400,'Invalid status')
     with db() as c:
-        if not run(c,'UPDATE orders SET status=:s WHERE id=:i',s=s.status,i=oid).rowcount:raise HTTPException(404,'Not found')
+        changed = run(c, "UPDATE orders SET status=:s WHERE id=:i AND NOT EXISTS "
+                      "(SELECT 1 FROM order_returns WHERE order_id=:i AND "
+                      "((state='refunded' AND :s<>'Refunded') OR (state='pending' AND :s='Refunded')))",
+                      s=s.status, i=oid).rowcount
+        if not changed:
+            if not rows(c, 'SELECT id FROM orders WHERE id=:i', i=oid):
+                raise HTTPException(404, 'Not found')
+            raise HTTPException(409, 'Use the return review queue to resolve this order')
     return {'ok':True}
 from retrieval import retrieve
 @app.get('/api/admin/llm-usage')
@@ -411,7 +421,7 @@ def chat_with_context(kind,a,u, *, persist=True):
         selected = retrieve(catalog, a.question + ' ' + history[0]['question'])
     context = {'catalog': selected}
     if kind == 'customer':
-        context.update(orders=own, policy='Demo returns are subject to administrator approval.')
+        context.update(orders=own, policy=RETURN_POLICY)
     else:
         context.update(order_status_totals=order_stats, qa_run_count=qa_count,
                        low_stock=[p for p in catalog if p['stock'] < 5][:20])
@@ -476,6 +486,14 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
     with db() as c:r=rows(c,'SELECT * FROM qa WHERE id=:i',i=rid)
     if not r:raise HTTPException(404,'Run not found')
     data=json.loads(r[0]['results']); records=[['Run ID','Created','Test','Passed','Duration ms','Type','Expected','Actual','Test latency ms','Status','HTTP status','Metric','Score','Threshold','Reason']]+[[rid,r[0]['created'],x['name'],str(x['passed']),data['duration_ms'],data['type'],x.get('expected',''),x.get('actual',''),x.get('latency_ms',''),x.get('status','provider_error' if str(x.get('actual','')).startswith('Provider error:') else 'passed' if x['passed'] else 'failed'),x.get('http_status',''),x.get('metric',''),x.get('score',''),x.get('threshold',''),x.get('reason','')] for x in data['checks']]
+    if data.get('framework'):
+        metadata = ['framework', 'framework_version', 'dataset', 'provider', 'model', 'execution',
+                    'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_model']
+        records[0].extend(key.replace('_',' ').title() for key in metadata)
+        records[0].extend(['Tokens', 'Judge Requests', 'Expected Control Pass'])
+        for row, check in zip(records[1:], data['checks']):
+            row.extend(data.get(key) for key in metadata)
+            row.extend(check.get(key) for key in ('tokens','requests','expected_pass'))
     buf=io.BytesIO()
     if fmt=='json':
         buf.write(json.dumps({'id': rid, 'created': r[0]['created'], **data}, ensure_ascii=False).encode('utf-8'))
@@ -499,13 +517,20 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
         records=[records[0]]+[r[:7]+[str(r[7])+(' | Metric: '+str(r[11])+' | Score: '+str(r[12])+' | Threshold: '+str(r[13])+' | Reason: '+str(r[14]) if r[11] else '')]+r[8:] for r in records[1:]]
         styles=getSampleStyleSheet(); small=styles['BodyText']; small.fontSize=8; small.leading=11
         table=Table([[Paragraph(escape(str(r[i])[:700]+(" [see CSV]" if len(str(r[i]))>700 else "")),small) for i in (2,9,6,7,8)] for r in records],colWidths=[110,70,85,170,45],repeatRows=1);table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#25345b')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('BOTTOMPADDING',(0,0),(-1,-1),10),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.whitesmoke,colors.white])]))
-        SimpleDocTemplate(buf).build([Paragraph('SHOPORA | Quality assurance',styles['Title']),Paragraph(f'Run {rid} · {r[0]["created"]}',styles['Normal']),Paragraph(data['type'],styles['Normal']),Spacer(1,20),table,Spacer(1,20),Paragraph(f'Duration: {data["duration_ms"]} ms',styles['Normal'])]);mime='application/pdf'
+        evaluation_header = []
+        if data.get('framework'):
+            details = f"{data['framework']} {data['framework_version']} | {data['provider']} / {data['model']} | {data['dataset']} | {data['execution']}"
+            evaluation_header = [Paragraph(escape(details), small), Paragraph(escape(data['definition']), small)]
+        SimpleDocTemplate(buf).build([Paragraph('SHOPORA | Quality assurance',styles['Title']),Paragraph(f'Run {rid} · {r[0]["created"]}',styles['Normal']),Paragraph(data['type'],styles['Normal']),*evaluation_header,Spacer(1,20),table,Spacer(1,20),Paragraph(f'Duration: {data["duration_ms"]} ms',styles['Normal'])]);mime='application/pdf'
     else:raise HTTPException(400,'Unsupported format')
     buf.seek(0);return StreamingResponse(buf,media_type=mime,headers={'Content-Disposition':f'attachment; filename="shopora-qa-{rid}.{fmt}"'})
 
 import sys
 from quality_v3 import install
+from evaluation_queue import install as install_evaluations
 install(sys.modules[__name__])
+install_returns(sys.modules[__name__])
+install_evaluations(sys.modules[__name__])
 
 if STOREFRONT_DIR:
     mimetypes.add_type('image/webp', '.webp')

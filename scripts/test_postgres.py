@@ -53,7 +53,15 @@ def check(phase):
             customer = auth(CUSTOMER)
             for resource in ('cart', 'wishlist'):
                 call('POST', '/' + resource, headers=customer, json={'pid': 1, 'qty': 1})
-            call('POST', '/checkout', headers=customer, json={'address': 'Synthetic delivery address'})
+            order = call('POST', '/checkout', headers=customer, json={'address': 'Synthetic delivery address'})
+            oid = order['id']
+            call('PUT', f'/admin/orders/{oid}', headers=admin, json={'status':'Delivered'})
+            requested = call('POST', f'/orders/{oid}/return', headers=customer, json={'reason':'Damaged'})
+            assert requested['state'] == 'pending'
+            refunded = call('POST', f'/admin/returns/{oid}', headers=admin, json={'action':'approve'})
+            assert refunded['refund_amount'] == order['total']
+            duplicate = call('POST', f'/admin/returns/{oid}', headers=admin, json={'action':'approve'})
+            assert duplicate == refunded
             call('GET', '/admin/qa', headers=customer, status=403)
             product = call('POST', '/admin/products', headers=admin, json={
                 'name': 'Synthetic item', 'category': 'Electronics', 'price': 10, 'stock': 1})
@@ -69,7 +77,8 @@ def check(phase):
             assert all(check['passed'] for check in report['checks'])
         else:
             customer = auth(CUSTOMER)
-            assert len(call('GET', '/orders', headers=customer)) == 1
+            orders = call('GET', '/orders', headers=customer)
+            assert len(orders) == 1 and orders[0]['return_state'] == 'refunded'
             assert len(call('GET', '/wishlist', headers=customer)) == 1
             assert call('GET', '/admin/qa', headers=admin)
             assert call('GET', '/admin/qa/jobs/status', headers=admin)[0]['status'] == 'completed'
