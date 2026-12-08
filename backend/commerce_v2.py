@@ -185,7 +185,12 @@ def quote(m,c,uid,order_id,items,reason,policy_version=POLICY_VERSION,condition=
     if not found:
         raise HTTPException(404,'Order with a recorded demo payment not found')
     order=found[0]
-    if order['status'] not in ('Delivered','Returned') or not order['delivered_at']:
+    cancelling=reason=='cancel_order'
+    if cancelling:
+        if (order['status'] not in ('Order Placed','Confirmed','Processing') or order['delivered_at'] or
+                m.rows(c,'SELECT order_id FROM demo_dispatches WHERE order_id=:id',id=order_id)):
+            raise HTTPException(409,'Only an undispatched order can be cancelled')
+    elif order['status'] not in ('Delivered','Returned') or not order['delivered_at']:
         raise HTTPException(409,'A recorded delivery is required')
     if m.rows(c,'SELECT order_id FROM order_returns WHERE order_id=:id AND state IN (\'pending\',\'refunded\')',id=order_id):
         raise HTTPException(409,'An existing return already covers this order')

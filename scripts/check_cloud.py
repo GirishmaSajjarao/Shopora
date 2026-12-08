@@ -116,7 +116,7 @@ def main():
             unavailable = request('/api/admin/qa/capabilities', token=token)['unavailable_suites']
             run_id = verify_suite('api', token)
             queue = request('/api/admin/qa/evaluations', token=token)
-            assert queue['execution'] == 'local_worker' and sum(queue['datasets'].values()) == 54
+            assert queue['execution'] == 'local_worker' and sum(queue['datasets'].values()) == 80
             request('/api/admin/qa/evaluations', status=401)
             request('/api/admin/returns', status=401)
             if limited:
