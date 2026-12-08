@@ -35,3 +35,5 @@ The Quality Lab adds a bounded evaluation queue and 54 synthetic cases. The Retu
 - The live Playwright smoke verified administrator login, the Returns section and DeepEval/Ragas selectors. Offline CI passed PostgreSQL persistence, 18 workspace Python tests, 22 isolated backend checks, Promptfoo and Playwright. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48145602508)
 
 V2 started from the verified `shopora-core-stable` tag and the `feature/agentic-refunds-cloud-worker` branch.
+
+V2 commit `cf30546` passed main CI and is live on Render Free. Same-commit deploy `dep-dcc6roafngtc73dmtaa0` preserved production records, an existing authenticated session, and both GitHub-hosted evaluation reports. See the final validation report for release limits and verified test results. [Final validation](FINAL_VALIDATION_REPORT.md)

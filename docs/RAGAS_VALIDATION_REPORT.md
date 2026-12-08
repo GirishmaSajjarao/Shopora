@@ -28,3 +28,7 @@ Agent Goal Accuracy returned 0.000 on EV-43. The reference-based judge did not c
 FastEmbed 0.9.1 used the CPU model BAAI/bge-small-en-v1.5 for the three embedding metrics. Groq provided text generation for applicable metrics.
 
 The V2 cloud worker installs FastEmbed and the pinned Ragas framework in its GitHub Actions job. [Worker](CLOUD_EVALUATION_WORKER.md)
+
+### V2 independent-runner validation
+
+Ragas 0.2.15 executed on a GitHub-hosted runner and stored production report 22. Answer correctness scored 1.00 using Groq and CPU FastEmbed with `BAAI/bge-small-en-v1.5`. The report remained available with CSV, Excel, PDF, and JSON exports. [GitHub run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157665534)

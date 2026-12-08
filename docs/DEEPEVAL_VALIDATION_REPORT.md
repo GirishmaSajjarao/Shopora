@@ -33,3 +33,7 @@ Negative control failures are expected. The case label describes the fixture. In
 EV-33 correctly answered the recommendation but retrieved one irrelevant passage. Contextual relevancy returned 0.500.
 
 The V2 cloud worker uses the same pinned native framework. Cloud evidence is recorded separately from the workstation controls. [Worker](CLOUD_EVALUATION_WORKER.md)
+
+### V2 independent-runner validation
+
+DeepEval 3.7.8 executed on a GitHub-hosted runner and stored production report 21. Real Groq judgments scored the two faithfulness controls 1.00 and 0.00 as expected. The report remained available with CSV, Excel, PDF, and JSON exports. [GitHub run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157245646)

@@ -137,3 +137,15 @@ The Quality Lab adds a bounded evaluation queue and 54 synthetic cases. The Retu
 - The live Playwright smoke verified administrator login, the Returns section and DeepEval/Ragas selectors. Offline CI passed PostgreSQL persistence, 18 workspace Python tests, 22 isolated backend checks, Promptfoo and Playwright. [GitHub Actions](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48145602508)
 
 V2 acceptance evidence is recorded under the deployment checkpoint. [V2 architecture](SHOPORA_V2_ARCHITECTURE.md)
+
+## V2 production verification
+
+The application commit is `cf30546`. The first V2 deployment was `dep-dcc6moec6qcc73a7ced0` on the existing Render Free service. The public health and readiness endpoints confirmed a healthy, persistent PostgreSQL deployment. All 100 local tests passed. The feature branch and main passed Offline tests, including PostgreSQL, Docker, Promptfoo, and Playwright. The public catalogue returned 308 products across 15 departments. [Application](https://shopora-0xlw.onrender.com/) · [Main CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48156565793)
+
+A synthetic customer redeemed a delivered Brevo OTP. One failed simulated payment returned a repeatable receipt, and one successful simulated UPI payment captured INR 91,998.00. Groq selected `get_order_details` and `create_refund_request` in 9.32 seconds. The server proposed INR 45,999.00 for one damaged item and required administrator approval. The acceptance test exercised stale approval rejection, customer approval denial, partial refund, a separate rejected proposal, the final full refund, retry protection, the customer refund receipt, the audit trail, and Brevo delivery of a refund update.
+
+The public Quality Lab submitted a real DeepEval job. Both hosted reports appeared in the browser with execution links. JSON, PDF, Excel, and CSV exports were checked through the public API, and both CSVs were downloaded from the browser. [DeepEval run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157245646) · [Ragas run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157665534)
+
+The production worker uses the hourly GitHub schedule. Acceptance jobs were launched by authenticated dispatch. Interrupted claim recovery passed in automated tests. A hosted job was not intentionally interrupted. The demonstration ledger does not transfer money. Evidence uploads, replacement fulfillment, fee and discount adjustments, hybrid policy retrieval, advanced refund analytics, and per-stage notifications remain outside the verified release.
+
+The final same-commit redeploy `dep-dcc6roafngtc73dmtaa0` preserved the pre-deployment authenticated session and matched row fingerprints across 12 production tables, including customer accounts, payments, refund decisions and transactions, agent sessions and tool audit, evaluation jobs, and QA reports. Both cloud reports exported after the restart. A live mobile browser verified customer login and the Returns Center. Separate synthetic requests verified both Groq chatbots and the wishlist. Render telemetry recorded a peak of 78.3 MiB over the sampled 15-minute interval.

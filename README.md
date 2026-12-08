@@ -104,3 +104,7 @@ The live Render Free storefront and API use Neon PostgreSQL, Brevo email verific
 - [Agent and commerce architecture](docs/SHOPORA_V2_ARCHITECTURE.md)
 - [Simulated payments](docs/SIMULATED_PAYMENT_GATEWAY.md) · [Refund approvals](docs/HUMAN_APPROVAL_WORKFLOW.md)
 - [Independent evaluation worker](docs/CLOUD_EVALUATION_WORKER.md) · [Worker security](docs/CLOUD_WORKER_SECURITY.md)
+
+## V2 production release
+
+Shopora runs on Render Free with Neon PostgreSQL, Groq and Brevo. V2 adds a demonstration payment and refund ledger, a tool-calling returns assistant, administrator approval, and independent DeepEval and Ragas execution on GitHub Actions. The hosted storefront has 308 products across 15 departments. [Live Shopora](https://shopora-0xlw.onrender.com/) · [Production verification and limitations](docs/FINAL_VALIDATION_REPORT.md) · [Cloud worker](docs/CLOUD_EVALUATION_WORKER.md)
