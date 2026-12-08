@@ -34,6 +34,7 @@ def test_groq_uses_the_same_budget_and_usage_tracking(monkeypatch):
     def request(req, timeout):
         assert req.full_url == 'https://api.groq.com/openai/v1/chat/completions'
         assert req.get_header('Authorization') == 'Bearer synthetic-key'
+        assert req.get_header('User-agent') == 'Shopora/1.0'
         assert json.loads(req.data)['model'] == 'openai/gpt-oss-20b'
         return io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":12}}')
 

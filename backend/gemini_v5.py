@@ -63,7 +63,8 @@ def generate(prompt):
         url = 'https://api.groq.com/openai/v1/chat/completions'
         payload = {'model': model, 'messages': [{'role': 'user', 'content': prompt}],
                    'max_completion_tokens': 2048}
-        headers = {'Authorization': f'Bearer {key}'}
+        headers = {'Authorization': f'Bearer {key}', 'User-Agent': 'Shopora/1.0',
+                   'Accept': 'application/json'}
     else:
         url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
         payload = {'contents': [{'parts': [{'text': prompt}]}]}
