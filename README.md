@@ -95,4 +95,4 @@ Version history is in [docs/versions](docs/versions/). Local SQLite backup snaps
 
 ## Full-stack cloud service
 
-Render Free serves the storefront and API from one container using temporary SQLite and HTTPS email verification once the service is configured. The deployment checkpoint records hosted verification. The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)
+The live Render Free storefront and API use temporary SQLite and HTTPS email verification. [Open Shopora on Render](https://shopora-0xlw.onrender.com/) The public GitHub Pages site remains a portfolio preview. [Render Free setup](docs/RENDER_FREE_DEPLOYMENT.md) [Cloud setup](docs/CLOUD_DEPLOYMENT.md) ? [Deployment progress](docs/DEPLOYMENT_PROGRESS.md)

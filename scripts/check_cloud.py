@@ -16,7 +16,7 @@ BASE = f'http://127.0.0.1:{PORT}'
 ADMIN = {'email':'shopora-qa@example.invalid', 'password':secrets.token_urlsafe(24)}
 
 
-def request(path, body=None, token=None, status=200, headers=None):
+def request(path, body=None, token=None, status=200, headers=None, content_type=None):
     headers = dict(headers or {})
     if body is not None:
         headers['Content-Type'] = 'application/json'
@@ -29,6 +29,8 @@ def request(path, body=None, token=None, status=200, headers=None):
         response = error
     with response:
         assert response.status == status, f'{path}: expected {status}, received {response.status}'
+        if content_type is not None:
+            assert response.headers.get_content_type() == content_type, path
         data = response.read()
         return json.loads(data) if response.headers.get_content_type() == 'application/json' else data
 
@@ -101,7 +103,9 @@ def main():
             assert database.is_file()
             assert b'Shopora' in request('/')
             assert request('/assets/deployment.json')['mode']=='local'
-            assert request('/assets/hero.webp').startswith(b'RIFF')
+            assert request('/assets/hero.webp', content_type='image/webp').startswith(b'RIFF')
+            assert request('/assets/images/products/aerobook-laptop.webp',
+                           content_type='image/webp').startswith(b'RIFF')
             products = request('/api/products')
             assert len(products)==308 and len({p['category'] for p in products})==15
             request('/api/admin/qa', status=401)

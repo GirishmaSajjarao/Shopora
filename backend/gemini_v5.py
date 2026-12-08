@@ -60,10 +60,18 @@ def generate(prompt):
                 _usage['errors']+=1
                 code=e.code
                 try:
-                    body=json.loads(e.read()); status=body.get('error',{}).get('status','')
+                    provider_error=json.loads(e.read()).get('error',{})
+                    status=provider_error.get('status','')
+                    message=str(provider_error.get('message','')).casefold()
                     if not re.fullmatch('[A-Z_]{1,64}',status):status=''
-                except Exception:status=''
+                except Exception:
+                    status = message = ''
                 detail=f'Gemini HTTP {code} {status}'.strip()
+                if code == 400 and status == 'FAILED_PRECONDITION':
+                    if 'location is not supported' in message or 'free tier is not available in your country' in message:
+                        detail += ': Google rejected the server location for Gemini API access'
+                    elif 'billing' in message:
+                        detail += ': Google requires billing for this request'
                 if code==429: # Stop batch rather than burn quota on unknown daily/token limits.
                     wait = max(delay, retry_after(e.headers, 60))
                     _next=max(_next,time.monotonic()+wait)

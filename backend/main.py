@@ -1,3 +1,4 @@
+import mimetypes
 from collections import OrderedDict
 from threading import BoundedSemaphore, Lock
 import smtplib, ssl, io, csv, os, json, hashlib, secrets, hmac, re, urllib.request, urllib.error, time
@@ -458,4 +459,6 @@ from quality_v3 import install
 install(sys.modules[__name__])
 
 if STOREFRONT_DIR:
+    mimetypes.add_type('image/webp', '.webp')
+    mimetypes.add_type('font/woff2', '.woff2')
     app.mount('/', StaticFiles(directory=STOREFRONT_DIR, html=True), name='storefront')
