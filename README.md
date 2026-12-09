@@ -120,3 +120,5 @@ Evidence uses private PostgreSQL storage capped at 24 MiB across this demonstrat
 ## Shopora V2.2
 
 The customer account center brings together private profiles, order records, saved addresses, security, notifications, returns and support. Regular assistants now open fresh with active-session context. Wishlist and product workflows include comparisons, verified reviews, alerts and simulated coupons. [Architecture](docs/SHOPORA_V22_ARCHITECTURE.md) · [Completion matrix](docs/SHOPORA_V22_COMPLETION_MATRIX.md)
+
+The V2.2 stable release enables all nine Quality Lab cards on the existing Render Free architecture. The production acceptance also verified Brevo registration and recovery. [Stable release](https://github.com/GirishmaSajjarao/Shopora/tree/shopora-v2.2-stable) · [Quality Lab results](docs/FINAL_VALIDATION_REPORT.md)

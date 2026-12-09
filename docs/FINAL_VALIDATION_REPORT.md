@@ -176,4 +176,24 @@ Live Chromium switched from administrator to customer, verified isolated Groq ch
 
 A same-commit restart `dep-dccg44s0916s73flrgug` matched all 31 production table fingerprints and preserved the pre-restart admin session and reports 29 and 30. Both framework reports exported as PDF, Excel, CSV and JSON. DeepEval Tool Correctness scored 1.00 on EV-52 with zero model requests. Ragas Answer Correctness scored 1.00 on EV-01 using Groq and FastEmbed. Both used independent GitHub-hosted workers with no local evaluation worker. [DeepEval](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48250773501) · [Ragas](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48250923713)
 
-Brevo accepted a new uniquely labeled synthetic diagnostic and returned HTTP 201 with a message ID. Recipient-specific delivery events for the diagnostic and two OTP tests were unavailable during observation. The authenticated production checks therefore used newly provisioned, named synthetic fixtures. The automated suite verified single-use recovery, email-change verification, and session revocation with captured mail. Live OTP and password-recovery delivery remain pending. The stable V2.2 tag is deferred pending that production acceptance check. The V2.1 rollback tag is preserved.
+Brevo accepted a new uniquely labeled synthetic diagnostic and returned HTTP 201 with a message ID. Recipient-specific delivery events for the diagnostic and two OTP tests were unavailable during observation. The authenticated production checks therefore used newly provisioned, named synthetic fixtures. The automated suite verified single-use recovery, email-change verification, and session revocation with captured mail. Live OTP and password-recovery delivery were pending at that checkpoint and passed in the subsequent Quality Lab release. The V2.1 rollback tag is preserved.
+
+## Quality Lab and V2.2 stable acceptance
+
+The previous capabilities endpoint reported the six lightweight-image exclusions directly to the cards. The independent queue only accepted DeepEval and Ragas and lived behind a separate form. The cards now use the execution-capability map and create durable remote jobs. Two additional production issues were found and corrected. The PDF exporter now accepts missing model-judge metadata on native suite reports, and live assertions use the configured provider instead of imposing Gemini. The Playwright worker is pinned to Ubuntu 24.04 after its Chromium installer rejected Ubuntu 26.04.
+
+The real public browser submitted every card. The laptop evaluation worker count was zero. For acceptance, the authorized GitHub API dispatched the exact job IDs created by the browser. Ordinary automatic pickup remains hourly, with possible GitHub scheduling delays. The deployment has no scoped Render dispatch credential.
+
+| Card | Execution | Report | Actual outcome |
+| --- | --- | --- | --- |
+| Smoke | Render | 31 | 3/3 passed |
+| API regression | Render | 32 | 25/25 passed |
+| Live AI assertions | Render with Groq | 33 | 5/5 passed |
+| Promptfoo offline | GitHub Actions | 34 | 6/6 passed with the pinned CLI and zero model requests. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48255770042) |
+| DeepEval | GitHub Actions | 36 | Faithfulness 1.00, 1/1 passed. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48267653631) |
+| Ragas | GitHub Actions | 37 | Answer Correctness 1.00 with FastEmbed, 1/1 passed. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48267911652) |
+| Playwright | GitHub Actions | 38 | Same job recovered on attempt two, 12/12 passed. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48268943449) |
+| Pytest | GitHub Actions | 39 | 6/6 bundled integration checks passed. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48269201492) |
+| Promptfoo live | GitHub Actions with Groq | 40 | 4/4 passed. Original failed report 35 remains in history. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48269330828) |
+
+All nine reports exported as PDF, Excel, CSV and JSON. Main runtime `380284e` and worker workflow `ca853af` were tested independently. The exact-runtime redeploy `dep-dcchqguc6qcc73dq0cgg` matched 32 PostgreSQL table fingerprints and retained prior sessions, reports and all cloud job states. Brevo delivered the real synthetic registration OTP and password recovery code. Recovery accepted its token once and revoked the prior session. The branch CI ran 110 Pytest cases and the networkless adapter tests. The Render Free image smoke test peaked at 75 MiB. No paid service was enabled. [Runtime feature CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48267847962) · [Runtime main CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48268829392) · [Runner-pin CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48268887638)

@@ -1,4 +1,4 @@
-﻿# Shopora V2.2 completion matrix
+# Shopora V2.2 completion matrix
 
 | Phase | Implementation and validation |
 | --- | --- |
@@ -16,6 +16,10 @@
 
 The demo uses free-tier infrastructure, clock-limited regular chat sessions, a private account-history preference, manual review of removal requests, and simulated transactions. Historic tracking events and registration dates are displayed only when recorded. Review summaries require three approved reviews. Inventory alerts are one-shot subscriptions and are triggered by the supported product-edit event.
 
-The V2.2 production runtime is `471ee7d`. Live Chromium verified administrator-to-customer isolation with real Groq responses. PostgreSQL and SQLite tests passed and a same-commit Render restart preserved 31 table fingerprints. Independent hosted DeepEval and Ragas regressions passed. Real Brevo delivery for OTP and recovery remains unverified, so the stable tag remains pending. [Final validation report](FINAL_VALIDATION_REPORT.md)
+The V2.2 production runtime is `471ee7d`. Live Chromium verified administrator-to-customer isolation with real Groq responses. PostgreSQL and SQLite tests passed and a same-commit Render restart preserved 31 table fingerprints. Independent hosted DeepEval and Ragas regressions passed. Brevo delivery was pending at that checkpoint and passed in the subsequent Quality Lab release. [Final validation report](FINAL_VALIDATION_REPORT.md)
 
 The Quality Lab execution correction connects the six heavyweight suite cards to the independent worker on Render Free. Direct smoke, API and live response assertions remain available. The same queue infrastructure preserves metrics, report exports, one active job, budget limits and claim fencing. Live verification is recorded in the final validation report.
+
+### Quality Lab release verification
+
+Production uses runtime `380284e` and Ubuntu 24.04 worker configuration `ca853af`. The nine suite cards passed live acceptance with report exports in all formats. A same-runtime Render restart preserved the report history, and Brevo OTP plus single-use password recovery passed in production. [Acceptance details](FINAL_VALIDATION_REPORT.md)
