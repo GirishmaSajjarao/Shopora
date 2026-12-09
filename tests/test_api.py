@@ -667,3 +667,80 @@ def test_live_promptfoo_adapter_accepts_configured_groq(monkeypatch):
     result=evaluation_v6.run_case(main,'promptfoo',case,{'id':1})
     assert observed==[('The fixture price is 45999 INR.','45999','price')]
     assert result['status']=='passed'
+
+
+def test_report_center_queries_annotations_exports_and_comparison(monkeypatch):
+    import io
+    import json
+    from zipfile import ZipFile
+    import main
+
+    def token(email,password):
+        return {'Authorization':'Bearer '+c.post('/api/login',json={'email':email,'password':password}).json()['token']}
+    admin=token('admin@shopora.local','ShoporaDemo123!')
+    email='report-viewer@example.test'
+    assert c.post('/api/register',json={'email':email,'password':'ViewerSynthetic123!'}).status_code==200
+    viewer=token(email,'ViewerSynthetic123!')
+    endpoint='/api/admin/report-center'
+    assert c.get(endpoint).status_code==401
+    assert c.get(endpoint,headers=viewer).status_code==403
+
+    marker='report-fixture-v23'
+    secret='SYNTHETIC-PII-API-SECRET-ONLY'
+    monkeypatch.setenv('GROQ_API_KEY',secret)
+    def add(data):
+        with main.db() as conn:
+            return main.run(conn,'INSERT INTO qa(results,created) VALUES(:data,:created) RETURNING id',
+                            data=json.dumps(data),created='2026-10-01T09:00:00+00:00').scalar_one()
+
+    base={'framework':'deepeval','suite':'deepeval','execution':'github_actions','dataset':marker,
+          'metric':'faithfulness','model':'synthetic-regression-model','provider':'synthetic','evaluation_mode':'judge',
+          'framework_version':'3.7.8','duration_ms':100,'type':'Synthetic report fixture'}
+    first=add(dict(base,checks=[{'name':'Control','case_id':'x','passed':True,'score':0.8,
+                              'threshold':0.7,'actual':secret}]))
+    second=add(dict(base,duration_ms=160,checks=[{'name':'Control','case_id':'x','passed':True,'score':0.9,'threshold':0.7}]))
+    different=add(dict(base,metric='answer_relevancy',checks=[{'name':'Control','passed':True,'score':1.0}]))
+    negative=add(dict(base,checks=[{'name':'Intentional failure','passed':False,'score':0,'expected_pass':False}]))
+    legacy=add({'type':'Unknown historical fixture','duration_ms':1,'checks':[{'name':'Old test','passed':True}]})
+    params={'dataset':marker,'framework':'deepeval','metric':'faithfulness','sort':'id','limit':1,
+            'start':'2026-10-01','end':'2026-10-01'}
+    page=c.get(endpoint,headers=admin,params=params).json()
+    assert page['total']==3 and page['last']==3 and page['reports'][0]['rid']==negative
+    assert page['reports'][0]['outcome']=='passed' and page['reports'][0]['controls']==1
+    assert 'checks' not in page['reports'][0]
+    assert any(x['framework']=='deepeval' and x['metric']=='faithfulness' for x in page['folders'])
+    assert c.get(endpoint,headers=admin,params={**params,'page':2}).json()['reports'][0]['rid']==second
+    assert c.get(endpoint+'/'+str(legacy),headers=admin).json()['summary']['framework']=='uncategorized'
+    assert c.get(endpoint+'/'+str(first),headers=viewer).status_code==403
+    assert '[REDACTED]' in c.get(endpoint+'/'+str(first),headers=admin).json()['report']['checks'][0]['actual']
+    assert c.put(endpoint+'/'+str(first),headers=viewer,json={'name':'forbidden'}).status_code==403
+    assert c.put(endpoint+'/'+str(first),headers=admin,json={'name':'Named report','tags':['v23-proof','v23-proof'],
+               'favorite':True,'archived':True}).status_code==200
+    archived=c.get(endpoint,headers=admin,params={'archived':True,'favorite':True,'q':'v23-proof'}).json()
+    assert archived['total']==1 and archived['reports'][0]['rid']==first
+    assert archived['reports'][0]['custom_name']=='Named report'
+    assert c.get(endpoint,headers=admin,params={'q':'v23-proof'}).json()['total']==0
+    assert c.put(endpoint+'/'+str(first),headers=admin,json={'name':'Named report','tags':['v23-proof'],'favorite':True}).status_code==200
+    assert c.get(endpoint,headers=admin,params={'favorite':True,'q':'v23-proof'}).json()['total']==1
+
+    paired=c.post(endpoint+'/compare',headers=admin,json={'ids':[first,second]}).json()
+    assert paired['compatible'] and abs(paired['score_difference']-0.1)<1e-9
+    assert paired['duration_difference']==60
+    mismatch=c.post(endpoint+'/compare',headers=admin,json={'ids':[first,different]}).json()
+    assert not mismatch['compatible'] and mismatch['score_difference'] is None
+    assert c.post(endpoint+'/compare',headers=admin,json={'ids':[first,first]}).status_code==422
+
+    payload={'ids':[first,second],'format':'json'}
+    assert c.post(endpoint+'/bulk',headers=viewer,json=payload).status_code==403
+    assert c.post(endpoint+'/bulk',headers=admin,json={'ids':list(range(1,10))}).status_code==422
+    export=c.post(endpoint+'/bulk',headers=admin,json=payload)
+    assert export.status_code==200
+    with ZipFile(io.BytesIO(export.content)) as archive:
+        assert set(archive.namelist())=={f'deepeval_faithfulness_report_{rid}.json' for rid in (first,second)}
+        assert secret.encode() not in archive.read(f'deepeval_faithfulness_report_{first}.json')
+    for fmt in ('pdf','xlsx','csv','json'):
+        single=c.get(f'/api/admin/qa/{first}/export/{fmt}',headers=admin)
+        assert single.status_code==200 and f'deepeval_faithfulness_report_{first}.{fmt}' in single.headers['Content-Disposition']
+    with main.db() as conn:
+        raw=main.run(conn,'SELECT results FROM qa WHERE id=:id',id=first).scalar_one()
+        assert secret in raw

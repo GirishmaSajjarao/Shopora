@@ -617,7 +617,7 @@ def qa(u=Depends(admin)):
         try: passed=bool(fn())
         except Exception:passed=False
         checks.append({'name':name,'passed':passed})
-    result={'checks':checks,'duration_ms':round((time.monotonic()-start)*1000),'type':'backend smoke checks; not LLM evaluation','suite':'smoke','execution':'direct'}
+    result={'checks':checks,'duration_ms':round((time.monotonic()-start)*1000),'type':'backend smoke checks; not LLM evaluation','suite':'smoke','execution':'direct_render' if CLOUD else 'direct'}
     with db() as c:run(c,'INSERT INTO qa(results) VALUES(:r)',r=json.dumps(result))
     return result
 def denied(fn):
@@ -625,13 +625,26 @@ def denied(fn):
     except HTTPException as e:return e.status_code in (401,403)
 @app.get('/api/admin/qa')
 def qa_history(u=Depends(admin)):
-    with db() as c:return rows(c,'SELECT * FROM qa ORDER BY id DESC')
+    from report_center import presentation
+    with db() as c:
+        history=rows(c,'SELECT * FROM qa ORDER BY id DESC')
+    return [dict(row,results=json.dumps(presentation(json.loads(row['results']),(SECRET,)))) for row in history]
 
 @app.get('/api/admin/qa/{rid}/export/{fmt}')
 def export_qa(rid:int,fmt:str,u=Depends(admin)):
     with db() as c:r=rows(c,'SELECT * FROM qa WHERE id=:i',i=rid)
     if not r:raise HTTPException(404,'Run not found')
-    data=json.loads(r[0]['results']); records=[['Run ID','Created','Test','Passed','Duration ms','Type','Expected','Actual','Test latency ms','Status','HTTP status','Metric','Score','Threshold','Reason']]+[[rid,r[0]['created'],x['name'],str(x['passed']),data['duration_ms'],data['type'],x.get('expected',''),x.get('actual',''),x.get('latency_ms',''),x.get('status','provider_error' if str(x.get('actual','')).startswith('Provider error:') else 'passed' if x['passed'] else 'failed'),x.get('http_status',''),x.get('metric',''),x.get('score',''),x.get('threshold',''),x.get('reason','')] for x in data['checks']]
+    data=json.loads(r[0]['results'])
+    buf,mime=build_qa_export(rid,r[0]['created'],data,fmt)
+    from report_center import filename
+    return StreamingResponse(buf,media_type=mime,headers={'Cache-Control':'private, no-store',
+           'Content-Disposition':f'attachment; filename="{filename(data,rid,fmt)}"'})
+
+
+def build_qa_export(rid,created,data,fmt):
+    from report_center import presentation
+    data=presentation(data,(SECRET,))
+    records=[['Run ID','Created','Test','Passed','Duration ms','Type','Expected','Actual','Test latency ms','Status','HTTP status','Metric','Score','Threshold','Reason']]+[[rid,created,x['name'],str(x['passed']),data['duration_ms'],data['type'],x.get('expected',''),x.get('actual',''),x.get('latency_ms',''),x.get('status','provider_error' if str(x.get('actual','')).startswith('Provider error:') else 'passed' if x['passed'] else 'failed'),x.get('http_status',''),x.get('metric',''),x.get('score',''),x.get('threshold',''),x.get('reason','')] for x in data['checks']]
     if data.get('framework'):
         metadata = ['framework', 'framework_version', 'dataset', 'provider', 'model', 'execution',
                     'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_provider', 'embedding_model', 'execution_id']
@@ -642,7 +655,7 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
             row.extend(check.get(key) for key in ('tokens','requests','expected_pass'))
     buf=io.BytesIO()
     if fmt=='json':
-        buf.write(json.dumps({'id': rid, 'created': r[0]['created'], **data}, ensure_ascii=False).encode('utf-8'))
+        buf.write(json.dumps({'id': rid, 'created': created, **data}, ensure_ascii=False).encode('utf-8'))
         mime='application/json'
     elif fmt=='csv':
         out=io.StringIO();csv.writer(out).writerows([[(chr(39)+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v) for v in row] for row in records]);buf.write(out.getvalue().encode('utf-8-sig'));mime='text/csv'
@@ -670,9 +683,10 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
             evaluation_header=[Paragraph(escape(' | '.join(str(value) for value in fields if value)),small)]
             if data.get('definition'):
                 evaluation_header.append(Paragraph(escape(str(data['definition'])),small))
-        SimpleDocTemplate(buf).build([Paragraph('SHOPORA | Quality assurance',styles['Title']),Paragraph(f'Run {rid} · {r[0]["created"]}',styles['Normal']),Paragraph(data['type'],styles['Normal']),*evaluation_header,Spacer(1,20),table,Spacer(1,20),Paragraph(f'Duration: {data["duration_ms"]} ms',styles['Normal'])]);mime='application/pdf'
+        SimpleDocTemplate(buf).build([Paragraph('SHOPORA | Quality assurance',styles['Title']),Paragraph(f'Run {rid} · {created}',styles['Normal']),Paragraph(data['type'],styles['Normal']),*evaluation_header,Spacer(1,20),table,Spacer(1,20),Paragraph(f'Duration: {data["duration_ms"]} ms',styles['Normal'])]);mime='application/pdf'
     else:raise HTTPException(400,'Unsupported format')
-    buf.seek(0);return StreamingResponse(buf,media_type=mime,headers={'Content-Disposition':f'attachment; filename="shopora-qa-{rid}.{fmt}"'})
+    buf.seek(0)
+    return buf,mime
 
 import sys
 from quality_v3 import install
@@ -687,6 +701,8 @@ account_security.install(sys.modules[__name__])
 customer_products.install(sys.modules[__name__])
 refund_agent.install(sys.modules[__name__])
 install_evaluations(sys.modules[__name__])
+from report_center import install as install_report_center
+install_report_center(sys.modules[__name__])
 
 if STOREFRONT_DIR:
     mimetypes.add_type('image/webp', '.webp')

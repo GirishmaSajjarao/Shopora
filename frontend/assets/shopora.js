@@ -941,15 +941,14 @@ function reportRows(record,keyword,status,sort) {
     <td>${test.latency_ms??'—'}${test.tokens!=null?`<br><small>${esc(test.tokens)} tokens</small>`:''}</td><td><details><summary>View details</summary><p><b>Expected</b><br>${esc(test.expected||'—')}</p><p><b>Actual</b><br>${esc(test.actual||'—')}</p>${test.reason?`<p><b>Reason</b><br>${esc(test.reason)}</p>`:''}
     <button class="secondary copy-actual" type="button" data-actual="${esc(test.actual||'')}">Copy response</button></details></td></tr>`).join('');
 }
-let qaReportPage=0,remoteQueueTimer,remoteQueueActive=false;
+let remoteQueueTimer,remoteQueueActive=false;
 function workerQueueRows(jobs,records){
     const date=value=>value?new Date(value*1000).toLocaleString():'?';
     return jobs.map(job=>{
-        const index=records.findIndex(record=>record.run.id===job.run_id);
         return `<article><p><strong>${esc(job.framework)} ? ${esc(statusText(job.state))}</strong> ? ${esc(job.metric)}${job.error?' ? '+esc(job.error):''}</p>
           <p><code>${esc(job.id)}</code> ? Submitted ${esc(date(job.created))} ? Started ${esc(date(job.started))} ? Completed ${esc(date(job.finished))} ? Attempts ${job.attempts}${job.state==='running'&&job.heartbeat?' ? Worker heartbeat '+esc(date(job.heartbeat)):''}</p>
           ${/^\d+$/.test(job.execution_id)?`<a href="https://github.com/GirishmaSajjarao/Shopora/actions/runs/${job.execution_id}">GitHub workflow</a>`:''}
-          ${index>=0?`<button class="secondary" onclick="openQaReport(${job.run_id},${Math.floor(index/10)})">View report</button>`:''}</article>`;
+          ${job.run_id?`<button class="secondary" onclick="openQaReport(${job.run_id})">View report</button>`:''}</article>`;
     }).join('')||'<p>No worker jobs yet.</p>';
 }
 async function pollWorkerQueue(records){
@@ -988,34 +987,12 @@ const queueSuite=act(async(button,suite)=>{
         await qaPage();
     }finally{if(button.isConnected)button.disabled=false;}
 });
-function changeReportPage(delta){qaReportPage+=delta;qaPage().then(()=>$('evaluation-history')?.scrollIntoView());}
-async function openQaReport(id,page){
-    if(qaReportPage!==page){qaReportPage=page;await qaPage();}
-    const report=$('report-'+id);
-    if(report){report.open=true;report.scrollIntoView();}
-}
 const qaPage=act(async()=>{
-    const [history,provider,capabilities,evaluations]=await Promise.all([
-        api('admin/qa'),api('admin/llm-usage'),api('admin/qa/capabilities'),api('admin/qa/evaluations')
+    const [provider,capabilities,evaluations]=await Promise.all([
+        api('admin/llm-usage'),api('admin/qa/capabilities'),api('admin/qa/evaluations')
     ]);
-    const records=history.map(run=>({run,data:JSON.parse(run.results)}));
-    const checks=records.flatMap(record=>record.data.checks);
-    const counts=checks.reduce((totals,test)=>{const status=resultStatus(test);totals[status]=(totals[status]||0)+1;return totals;},Object.create(null));
-    const withLatency=checks.filter(test=>Number.isFinite(test.latency_ms));
-    const average=withLatency.length?Math.round(withLatency.reduce((sum,test)=>sum+test.latency_ms,0)/withLatency.length):0;
-    const percent=(passed,total)=>total?Math.round(100*passed/total)+'%':'—';
-    const pageCount=Math.max(1,Math.ceil(records.length/10));
-    qaReportPage=Math.min(pageCount-1,Math.max(0,qaReportPage));
-    const activeResults=records.slice(qaReportPage*10,qaReportPage*10+10);
-    render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Quality Lab</h2><button onclick="adminPage()">Overview</button><button onclick="qaPage()">Test history</button><a href="#evaluation-history">Reports</a><button onclick="llmCheck()">Provider check</button><button onclick="logout()">Sign out</button></aside>
+    render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Quality Lab</h2><button onclick="adminPage()">Overview</button><button onclick="$('evaluation-history').focus();$('evaluation-history').scrollIntoView()">Test history</button><a href="#evaluation-history">Reports</a><button onclick="llmCheck()">Provider check</button><button onclick="logout()">Sign out</button></aside>
     <div class="qa-content"><header class="qa-header"><div><h1>Quality assurance</h1><p>Evaluation results, execution history and AI provider usage.</p></div></header>
-    <div class="grid qa-summary">
-    <div class="card">Executions<h2>${records.length}</h2><small>${checks.length} recorded cases</small></div>
-    <div class="card">Pass rate<h2>${percent(counts.passed||0,checks.length)}</h2><small>${counts.failed||0} failures · ${counts.skipped||0} skipped</small></div>
-    <div class="card">Average case latency<h2>${withLatency.length?average+' ms':'—'}</h2></div>
-    <div class="card">AI requests<h2>${provider.requests}</h2><small>${provider.tokens} tokens since startup</small></div>
-    </div>
-    <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
     <section class="card"><h2>DeepEval and Ragas</h2>
     <p>${evaluations.execution==='github_actions'?'GitHub Actions worker':'Local evaluation worker'} ? ${esc(evaluations.provider)} ? ${esc(evaluations.model)}</p>
     <p>${evaluations.execution==='github_actions'?(evaluations.dispatch_configured?'Dispatch is attempted on submission. Hourly pickup is the fallback.':'Jobs are picked up by the hourly schedule. GitHub may delay scheduled runs.'):'Start the optional local worker to process queued evaluations.'}</p>
@@ -1034,24 +1011,19 @@ const qaPage=act(async()=>{
         const unavailable=execution==='unavailable';
         const worker=execution==='github_actions'||execution==='local_worker';
         const location={direct:'Direct execution',github_actions:'Cloud execution',local_worker:'Local worker',unavailable:'Unavailable'}[execution];
-        const found=records.find(record=>record.data.suite?record.data.suite===key:fold(record.data.type).includes(match));
-        const cases=found?.data.checks||[];
         return `<section class="card"><h3>${esc(name)}</h3><p>${esc(description)}</p>
-        ${found?`<small>Latest ${esc(found.run.created)} · ${percent(cases.filter(t=>t.passed).length,cases.length)} passed</small>`:'<small>No recorded execution</small>'}
         ${key==='llm'?'<div class="qa-batch"><label>Batch size <select id="llmLimit"><option>5</option><option>10</option><option>15</option><option>30</option></select></label><label>Start at <input id="llmStart" type="number" min="1" max="30" value="1"></label></div>':''}
         <small>${esc(location)}</small>
-        <div class="suite-actions"><button ${unavailable?'disabled ':''}${key==='smoke'?'id="run" onclick="runQA()"':worker?`onclick="queueSuite(this,'${key}')"`:`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
+        <div class="suite-actions"><button ${unavailable?'disabled ':''}${key==='smoke'?'id="run" onclick="runQA()"':worker?`onclick="queueSuite(this,'${key}')"`:`onclick="startSuite('${key}')"`}>${esc(label)}</button><button class="secondary" onclick="reportFramework('${key}')">Browse reports</button></div></section>`;
     }).join('')}</div>
     <div class="sectionhead"><h2>Evaluation queue</h2><button class="secondary" onclick="qaPage()">Refresh progress</button></div>
-    <section class="card"><h3>Worker jobs</h3><div id="remoteJobStatus" aria-live="polite">${workerQueueRows(evaluations.jobs,records)}</div>
+    <section class="card"><h3>Worker jobs</h3><div id="remoteJobStatus" aria-live="polite">${workerQueueRows(evaluations.jobs,[])}</div>
     <h3>Direct jobs</h3><div id="jobstatus" aria-live="polite"></div></section>
-    <h2>Recent pass rates</h2><div class="card order-chart">${records.slice(0,8).map(({run,data})=>{const total=data.checks.length,passed=data.checks.filter(t=>t.passed).length,scores=data.checks.map(t=>t.score).filter(Number.isFinite),mean=scores.length?scores.reduce((sum,score)=>sum+score,0)/scores.length:null;return `<div><span>#${run.id} · ${esc(data.type)}</span><meter aria-label="Run ${run.id} pass rate" min="0" max="${total||1}" value="${passed}"></meter><strong>${percent(passed,total)}${mean===null?'':` · mean ${mean.toFixed(2)}`}</strong></div>`;}).join('')||'<p>No completed evaluations.</p>'}</div>
-    <h2 id="evaluation-history">Evaluation history</h2><div class="qa-result-tools"><label>Search results <input id="qaKeyword" type="search"></label><label>Outcome <select id="qaStatus"><option value="">All results</option>${['passed','failed','provider_error','execution_error','unsupported','skipped','cancelled'].map(x=>`<option value="${x}">${esc(statusText(x))}</option>`).join('')}</select></label><label>Sort <select id="qaSort"><option value="">Test order</option><option value="latency">Longest latency</option><option value="score">Highest score</option></select></label></div>
-    ${pageCount>1?`<nav class="pagination" aria-label="Report pages"><button class="secondary" onclick="changeReportPage(-1)" ${qaReportPage===0?'disabled':''}>Previous reports</button><span>Page ${qaReportPage+1} / ${pageCount}</span><button class="secondary" onclick="changeReportPage(1)" ${qaReportPage===pageCount-1?'disabled':''}>Next reports</button></nav>`:''}
-    ${activeResults.map(({run,data},index)=>`<details class="card qa-report" id="report-${run.id}" ${index===0?'open':''}><summary><strong>Run #${run.id} · ${esc(data.type)}</strong> <small>${esc(run.created)}</small></summary>
-    ${data.execution?`<p>${esc(data.framework)} ${esc(data.framework_version)} ? ${esc(data.dataset)} ? ${esc(data.model)} ? ${esc(statusText(data.evaluation_mode))} ? peak ${esc(data.worker_peak_mib??'unmeasured')} MiB</p><p>${esc(data.definition)}</p>${data.execution==='github_actions'&&/^\d+$/.test(data.execution_id)?`<p><a href="https://github.com/GirishmaSajjarao/Shopora/actions/runs/${data.execution_id}">GitHub execution run</a></p>`:''}`:''}
-    <div class="suite-actions">${['csv','pdf','xlsx','json'].map(format=>`<button class="secondary" onclick="downloadReport(${run.id},'${format}')">${format==='xlsx'?'Excel':format.toUpperCase()}</button>`).join('')}</div>
-    <div class="tablewrap"><table><thead><tr><th>Test case</th><th>Metric</th><th>Outcome</th><th>Latency (ms)</th><th>Evaluation</th></tr></thead><tbody id="qaRows-${run.id}"></tbody></table></div></details>`).join('')||'<div class="empty">No evaluation reports yet.</div>'}</div></div>`);
+    <section id="evaluation-history" tabindex="-1">
+      <div class="sectionhead"><h2>Evaluation Report Center</h2></div>
+      <p>AI provider usage: ${provider.requests} requests ? ${provider.tokens} tokens since startup.</p>
+      <div id="reportCenter"></div>
+    </section></div></div>`);
     const updateWorkerDefinition=()=>{
         const metric=evaluations.frameworks[$('workerFramework').value].metrics.find(item=>item.id===$('workerMetric').value);
         $('workerMetricDefinition').textContent=metric?metric.definition+(metric.embeddings?' Requires local FastEmbed embeddings.':''):'';
@@ -1070,23 +1042,17 @@ const qaPage=act(async()=>{
         queueSuite(event.submitter,$('workerFramework').value);
     });
     remoteQueueActive=evaluations.jobs.some(job=>['queued','running'].includes(job.state));
-    if(remoteQueueActive)pollWorkerQueue(records);
+    if(remoteQueueActive)pollWorkerQueue([]);
     updateWorkerMetric();
-    function refreshRows(){
-        for(const record of activeResults){
-            $('qaRows-'+record.run.id).innerHTML=reportRows(record,$('qaKeyword').value,$('qaStatus').value,$('qaSort').value)||'<tr><td colspan="5">No cases match the filters.</td></tr>';
-        }
-    }
-    for(const id of ['qaKeyword','qaStatus','qaSort']) $(id).addEventListener('input',refreshRows);
     $('view').addEventListener('click',copyQaResult);
-    refreshRows();
+    mountReportCenter();
     await refreshJobs();
 });
 function copyQaResult(event){
     const copy=event.target.closest('.copy-actual');
     if(copy)navigator.clipboard.writeText(copy.dataset.actual).then(()=>$('notice').textContent='Response copied',()=>$('notice').textContent='Copy unavailable');
 }
-let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?' · report #'+j.run_id:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live AI requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live AI requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
+let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?`<button class="secondary" onclick="openQaReport(${j.run_id})">View report #${j.run_id}</button>`:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live AI requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live AI requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=r.headers.get('Content-Disposition')?.match(/filename="([a-z0-9_.-]+)"/i)?.[1]||`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
 let activeChat=null;
 function closeRegularChat(){
     const old=activeChat;

@@ -74,7 +74,7 @@ def install(m):
             nonlocal rid
             data = {'checks': results, 'duration_ms': round((time.monotonic()-started)*1000),
                     'type': SUITES.get(suite, labels.get(suite)), 'suite': suite,
-                    'job_status': status}
+                    'job_status': status, 'execution': 'direct_render' if m.CLOUD else 'direct'}
             with m.db() as c:
                 if rid is None:
                     rid = m.run(c, 'INSERT INTO qa(results) VALUES(:r) RETURNING id', r=json.dumps(data)).scalar_one()
@@ -84,7 +84,11 @@ def install(m):
                     ELSE :s END,run_id=:r,completed=:n WHERE id=:id RETURNING status""",
                     s=status, r=rid, n=len(results) if completed is None else completed, id=j).scalar_one()
                 data['job_status'] = saved_status
-                m.run(c, 'UPDATE qa SET results=:r WHERE id=:rid', r=json.dumps(data), rid=rid)
+                raw=json.dumps(data)
+                m.run(c, 'UPDATE qa SET results=:r WHERE id=:rid', r=raw, rid=rid)
+                from report_center import index_report
+                created=m.run(c,'SELECT created FROM qa WHERE id=:id',id=rid).scalar_one()
+                index_report(m,c,rid,created,raw)
             if saved_status == 'cancel_requested':
                 raise Cancelled
 

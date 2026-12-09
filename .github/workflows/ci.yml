@@ -23,6 +23,7 @@ jobs:
           python -m compileall -q backend scripts tests
           python -m pip check
           node --check frontend/assets/shopora.js
+          node --check frontend/assets/report_center.js
       - name: Run Python and catalogue asset tests
         run: python -m pytest -q tests
       - name: Validate Compose and build images
