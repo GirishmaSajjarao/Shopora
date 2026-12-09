@@ -38,7 +38,7 @@ async function previewApi(path,method,body){
     }
     return products.filter(item=>Object.hasOwn(selected,item.id)).map(item=>({...item,qty:selected[item.id]}));
 }
-async function api(path,method='GET',body){await deploymentReady;if(preview)return previewApi(path,method,body);let r=await fetch(base+'/api/'+path,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:body===undefined?undefined:JSON.stringify(body)});let d=await r.json();if(r.status===401){sessionStorage.clear();token=role='';chrome()}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?d.detail.map(item=>item.msg).join(' '):d.detail?.message||'The request could not be completed.');return d}function act(fn){return async(...a)=>{try{$('notice').textContent='';await fn(...a)}catch(e){$('notice').textContent=e.message}}}function render(s){$('view').innerHTML=s;applyAdminNav()}function money(n){return 'INR '+Number(n).toLocaleString('en-IN')}const assetsReady = fetch(staticUrl('assets/product_images.json')).then(response => {
+async function api(path,method='GET',body,signal){const identity=token;await deploymentReady;if(preview)return previewApi(path,method,body);let r=await fetch(base+'/api/'+path,{method,signal,headers:{'Content-Type':'application/json',Authorization:'Bearer '+identity},body:body===undefined?undefined:JSON.stringify(body)});let d=await r.json();if(identity!==token)throw new DOMException('Account changed','AbortError');if(r.status===401&&identity){closeRegularChat();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chrome()}if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:Array.isArray(d.detail)?d.detail.map(item=>item.msg).join(' '):d.detail?.message||'The request could not be completed.');return d}function act(fn){return async(...a)=>{try{$('notice').textContent='';await fn(...a)}catch(e){if(e.name!=='AbortError')$('notice').textContent=e.message}}}function render(s){$('view').innerHTML=s;applyAdminNav()}function money(n){return 'INR '+Number(n).toLocaleString('en-IN')}const assetsReady = fetch(staticUrl('assets/product_images.json')).then(response => {
     if (!response.ok) throw new Error('Image manifest unavailable');
     return response.json();
 }).catch(() => ({products:{}, categories:{}}));
@@ -368,6 +368,7 @@ const sign=act(async register=>{
             if(result.verification_required){showOtp();$('notice').textContent='Verification code sent. Check your inbox.';return;}
         }
         const data=await api('login','POST',credentials);
+        closeRegularChat();
         sessionStorage.token=token=data.token;sessionStorage.role=role=data.role;
         chrome();role==='admin'?await adminPage():await home();
     } finally {submit.disabled=false;}
@@ -380,7 +381,7 @@ const resendCode=act(async()=>{
     await api('resend-code','POST',{email:$('email').value,password:$('pass').value});
     showOtp();$('notice').textContent='New verification code sent';
 });
-function logout(){comparison.clear();updateComparison();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chatSources=[];lastChatQuestion=lastChatAnswer='';$('chat').hidden=true;chrome();home();}
+function logout(){closeRegularChat();comparison.clear();updateComparison();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chrome();home();}
 let checkoutItems=[];
 const summaryRows = rows => rows.map(p=>`<p>${esc(p.name)} × ${p.qty} · ${money(p.price*p.qty)}</p>`).join('');
 const showCart=act(async()=>{
@@ -776,59 +777,96 @@ function copyQaResult(event){
     if(copy)navigator.clipboard.writeText(copy.dataset.actual).then(()=>$('notice').textContent='Response copied',()=>$('notice').textContent='Copy unavailable');
 }
 let jobTimer, lastActive=false;const refreshJobs=act(async()=>{if(!$('jobstatus'))return;let jobs=await api('admin/qa/jobs/status');if(!$('jobstatus'))return;$('jobstatus').innerHTML=jobs.slice(0,4).map(j=>`<p><b>${esc(j.suite.toUpperCase())}</b> · ${esc(j.status)} · ${j.completed}/${j.total} ${j.run_id?' · report #'+j.run_id:''} ${esc(j.error||'')} ${j.eta_ms!=null?' ? about '+Math.ceil(j.eta_ms/1000)+'s left':''} ${['queued','running'].includes(j.status)?`<button class="secondary" onclick="cancelJob('${esc(j.id)}')">Cancel</button>`:''}</p><progress value="${j.completed}" max="${j.total||1}"></progress>`).join('')||'No advanced runs yet.';clearTimeout(jobTimer);let active=jobs.some(j=>['queued','running','cancel_requested'].includes(j.status));if(active){lastActive=true;jobTimer=setTimeout(refreshJobs,2500)}else if(lastActive){lastActive=false;await qaPage()}});const cancelJob=act(async id=>{await api('admin/qa/jobs/'+encodeURIComponent(id)+'/cancel','POST');await refreshJobs()});const startSuite=act(async(s)=>{let query='';if(['deepeval','ragas','promptfoo'].includes(s)&&!confirm('Run '+s+'? This uses live AI requests; model judges can require several calls per case.'))return;if(s==='llm'){let n=Number($('llmLimit').value),offset=Number($('llmStart').value)-1;if(!Number.isInteger(offset)||offset<0||offset>=30)throw Error('Choose a starting test from 1 to 30');if(!confirm('Run up to '+n+' live AI requests? This uses API quota.'))return;query='?offset='+offset+'&limit='+n}await api('admin/qa/jobs/'+s+query,'POST');await refreshJobs()});const runQA=act(async()=>{$('run').disabled=true;try{await api('admin/qa','POST');await qaPage()}finally{if($('run'))$('run').disabled=false}});const downloadReport=act(async(id,fmt)=>{let r=await fetch(base+'/api/admin/qa/'+id+'/export/'+fmt,{headers:{Authorization:'Bearer '+token}});if(!r.ok)throw Error('Report download failed');let url=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=url;a.download=`shopora-qa-${id}.${fmt}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});const chatPrompts=['Find laptops under INR 60,000','Compare available smartphones','Find a gift under INR 2,000','Show available wireless headphones','Help me track my order'];
-let pendingChat=false,lastChatQuestion='',chatSources=[],lastChatAnswer='';
+let activeChat=null;
+function closeRegularChat(){
+    const old=activeChat;
+    activeChat=null;
+    if(old){
+        old.controller.abort();
+        if(old.id)fetch(base+'/api/chat/'+old.kind+'/sessions/'+old.id,{
+            method:'DELETE',headers:{Authorization:'Bearer '+old.identity}
+        }).catch(()=>{});
+    }
+    const panel=$('chat');
+    panel.hidden=true;
+    panel.replaceChildren();
+}
 const chatOpen=act(async k=>{
-    kind=k;
-    const history=await api('chat/'+k);
+    closeRegularChat();
+    const chat={identity:token,kind:k,controller:new AbortController(),id:null,busy:false,lastQuestion:'',lastAnswer:'',sources:[]};
+    activeChat=chat;
     const panel=$('chat');
     panel.hidden=false;
     panel.setAttribute('aria-label',k==='admin'?'Administrator assistant':'Shopping assistant');
-    panel.innerHTML=`<div class="chat-head"><h2>${k==='admin'?'Admin assistant':'Shopora assistant'}</h2><button type="button" aria-label="Toggle assistant size" onclick="$('chat').classList.toggle('chat-expanded')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M5 13v6h6M19 5l-6 6m-2 2-6 6"/></svg></button><button type="button" aria-label="Close assistant" onclick="$('chat').hidden=true">&#215;</button></div>
-    <div id="chatlog" role="log" aria-live="polite">${history.length?history.map(message=>`<p><b>You</b><br>${esc(message.question)}</p><p><b>Assistant</b><br>${safeAssistantMarkup(message.answer)}</p>`).join(''):`<h3>How can I help?</h3><p>${k==='admin'?'Ask about stock, orders or QA activity.':'Ask for recommendations based on the Shopora catalogue.'}</p>${k==='customer'?'<div class="chat-prompts"></div>':''}`}
-    <div id="chatSources" class="chat-sources"></div><div id="chatActions" class="chat-actions"></div>
-    <small id="chatStatus" role="status"></small></div>
-    <form class="chat-form" onsubmit="event.preventDefault();sendChat()"><input id="question" aria-label="Message" placeholder="Ask a question" maxlength="2000" required><button id="sendQuestion" type="submit">Send</button></form>`;
+    panel.innerHTML=`<div class="chat-head"><h2>${k==='admin'?'Admin assistant':'Shopora assistant'}</h2>
+    <button type="button" aria-label="Toggle assistant size" onclick="$('chat').classList.toggle('chat-expanded')">Resize</button>
+    <button type="button" aria-label="Close assistant" onclick="closeRegularChat()">?</button></div>
+    <div class="chat-actions"><button class="secondary" onclick="openAssistant(activeChat.kind)">New Chat</button>
+    <button class="secondary" onclick="openAssistant(activeChat.kind)">Clear Conversation</button></div>
+    <div id="chatlog" role="log" aria-live="polite"><h3>How can I help?</h3>
+    <p>${k==='admin'?'Ask about stock, orders or QA activity.':'Ask for recommendations based on the Shopora catalogue.'}</p>
+    ${k==='customer'?'<div class="chat-prompts"></div>':''}</div><div id="chatSources" class="chat-sources"></div><div id="chatActions" class="chat-actions"></div>
+    <small id="chatStatus" role="status">Opening conversation?</small>
+    <form class="chat-form" onsubmit="event.preventDefault();sendChat()"><input id="question" aria-label="Message" placeholder="Ask a question" maxlength="2000" required><button id="sendQuestion" type="submit" disabled>Send</button></form>`;
     const prompts=panel.querySelector('.chat-prompts');
-    if(prompts) for(const prompt of chatPrompts){
+    if(prompts)for(const prompt of chatPrompts){
         const button=document.createElement('button');
-        button.type='button';button.className='secondary';button.textContent=prompt;
-        button.addEventListener('click',()=>{$('question').value=prompt;$('question').focus();});
+        button.type='button';
+        button.className='secondary';
+        button.textContent=prompt;
+        button.addEventListener('click',()=>{if(activeChat===chat){$('question').value=prompt;$('question').focus();}});
         prompts.append(button);
     }
-    if(history.length) lastChatAnswer=history[history.length-1].answer;
-    renderChatActions();
-    $('chatlog').scrollTop=$('chatlog').scrollHeight;
-    $('question').focus();
+    try{
+        const session=await api('chat/'+k+'/sessions','POST',undefined,chat.controller.signal);
+        if(activeChat!==chat)return;
+        chat.id=session.session_id;
+        $('chatStatus').textContent='';
+        $('sendQuestion').disabled=false;
+        $('question').focus();
+    }catch(error){
+        if(activeChat===chat)$('chatStatus').textContent=error.message;
+    }
 });
+document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&activeChat)closeRegularChat();
+});
+window.addEventListener('pagehide',closeRegularChat);
 function safeAssistantMarkup(value) {
     return esc(value)
         .replace(/`([^`\n]+)`/g,'<code>$1</code>')
         .replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
 }
-function openAssistant(k){if(kind!==k){chatSources=[];lastChatQuestion=lastChatAnswer='';}return chatOpen(k);}
-function renderChatActions() {
-    const sources=$('chatSources'),actions=$('chatActions');
-    if(!sources||!actions)return;
-    sources.innerHTML=chatSources.map(p=>`<div class="card chat-product"><button class="secondary" onclick="detail(${Number(p.id)});$('chat').hidden=true">${esc(p.name)}</button><strong>${money(p.price)}</strong><small>${p.stock?'In stock':'Out of stock'}</small><button ${p.stock?'':'disabled'} onclick="add(${Number(p.id)},1)">Add to cart</button></div>`).join('');
-    actions.innerHTML=(lastChatAnswer?'<button type="button" class="secondary" onclick="copyChat()">Copy response</button>':'')+(lastChatQuestion?'<button type="button" class="secondary" onclick="retryChat()">Retry last question</button>':'');
+function openAssistant(k){return chatOpen(k);}
+function renderChatActions(chat) {
+    $('chatSources').innerHTML=chat.sources.map(p=>`<div class="card chat-product"><button class="secondary" onclick="closeRegularChat();detail(${Number(p.id)})">${esc(p.name)}</button><strong>${money(p.price)}</strong></div>`).join('');
+    $('chatActions').innerHTML=chat.lastAnswer?'<button type="button" class="secondary" onclick="copyChat()">Copy response</button>':'';
 }
-function copyChat(){navigator.clipboard.writeText(lastChatAnswer).then(()=>$('chatStatus').textContent='Response copied',()=>$('chatStatus').textContent='Copy unavailable');}
-function retryChat(){if(lastChatQuestion&&!pendingChat){$('question').value=lastChatQuestion;sendChat();}}
+async function copyChat(){
+    const chat=activeChat;
+    if(!chat)return;
+    try{await navigator.clipboard.writeText(chat.lastAnswer);if(activeChat===chat)$('chatStatus').textContent='Response copied';}
+    catch{if(activeChat===chat)$('chatStatus').textContent='Copy unavailable';}
+}
 async function sendChat() {
-    const input=$('question'), text=input.value.trim(), currentKind=kind;
-    if(pendingChat||!text)return;
-    pendingChat=true;lastChatQuestion=text;
+    const chat=activeChat,input=$('question'),text=input?.value.trim();
+    if(!chat?.id||chat.busy||!text)return;
+    chat.busy=true;
     $('sendQuestion').disabled=true;
-    $('chatStatus').textContent='Assistant is preparing a response…';
+    $('chatStatus').textContent='Assistant is preparing a response?';
     try{
-        const result=await api('chat/'+currentKind,'POST',{question:text});
-        chatSources=result.products||[];lastChatAnswer=result.answer;
-        if(!$('chat').hidden&&kind===currentKind)await chatOpen(currentKind);
+        const result=await api('chat/'+chat.kind,'POST',{question:text,session_id:chat.id},chat.controller.signal);
+        if(activeChat!==chat||chat.identity!==token)return;
+        $('chatlog').insertAdjacentHTML('beforeend',`<p><b>You</b><br>${esc(text)}</p><p><b>Assistant</b><br>${safeAssistantMarkup(result.answer)}</p>`);
+        $('chatlog').scrollTop=$('chatlog').scrollHeight;
+        if(input.value.trim()===text)input.value='';
+        chat.sources=result.products||[];chat.lastAnswer=result.answer;
+        $('chatStatus').textContent='';
+        renderChatActions(chat);
     }catch(error){
-        $('chatStatus').textContent=error.message;renderChatActions();
+        if(activeChat===chat)$('chatStatus').textContent=error.message;
     }finally{
-        pendingChat=false;
-        if($('sendQuestion'))$('sendQuestion').disabled=false;
+        if(activeChat===chat){chat.busy=false;$('sendQuestion').disabled=false;}
     }
 }
 function openStoreAssistant(){

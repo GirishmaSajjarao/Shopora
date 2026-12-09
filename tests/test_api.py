@@ -418,3 +418,44 @@ def test_v21_cancel_unshipped_order_reconciles_and_releases_stock():
     assert c.post(path,headers=admin,json=approve).json()==result
     assert c.get('/api/orders',headers=owner).json()[0]['status']=='Cancelled'
     assert c.get('/api/products').json()[0]['stock']==before
+
+
+def test_regular_chat_sessions_isolate_context_and_ignore_legacy_rows(monkeypatch):
+    import main
+
+    def login(email, register=True):
+        credentials={'email':email,'password':'ShoporaDemo123!'}
+        if register:
+            assert c.post('/api/register',json=credentials).status_code==200
+        return {'Authorization':'Bearer '+c.post('/api/login',json=credentials).json()['token']}
+
+    owner=login('v22-chat-owner@example.test')
+    other=login('v22-chat-other@example.test')
+    admin=login('admin@shopora.local',False)
+    with main.db() as conn:
+        main.run(conn,"INSERT INTO messages(uid,kind,question,answer,mode) "
+                      "SELECT id,'customer','legacy marker','legacy response','mock' FROM users WHERE email=:email",
+                 email='v22-chat-owner@example.test')
+    prompts=[]
+    monkeypatch.setattr(main,'MOCK',False)
+    monkeypatch.setattr(main,'generate',lambda prompt: prompts.append(prompt) or 'Synthetic answer')
+    def start(role,headers):
+        return c.post(f'/api/chat/{role}/sessions',headers=headers).json()['session_id']
+    def send(role,headers,sid,question):
+        return c.post('/api/chat/'+role,headers=headers,json={'question':question,'session_id':sid})
+    private=start('admin',admin)
+    assert send('admin',admin,private,'private administrator marker').status_code==200
+    assert send('admin',owner,private,'misuse').status_code==403
+    assert send('customer',admin,private,'wrong role').status_code==404
+    current=start('customer',owner)
+    assert send('customer',other,current,'misuse').status_code==404
+    assert send('customer',owner,current,'first customer turn').status_code==200
+    assert send('customer',owner,current,'second customer turn').status_code==200
+    assert 'first customer turn' in prompts[-1]
+    fresh=start('customer',owner)
+    assert send('customer',owner,fresh,'fresh customer turn').status_code==200
+    assert all(marker not in prompts[-1] for marker in ('first customer turn','legacy marker','private administrator marker','order_status_totals'))
+    assert c.get('/api/chat/customer',headers=owner).json()==[]
+    assert c.delete('/api/chat/customer/sessions/'+current,headers=other).status_code==404
+    assert c.delete('/api/chat/customer/sessions/'+current,headers=owner).status_code==200
+    assert send('customer',owner,current,'after close').status_code==404

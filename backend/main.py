@@ -428,10 +428,79 @@ cloud_chat_lock = Lock()
 cloud_chat_windows = OrderedDict()
 
 
+chat_sessions = OrderedDict()
+chat_session_lock = Lock()
+
+
+class ChatQuestion(Question):
+    session_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+
+
+def chat_scope(kind,u):
+    if kind not in ('customer','admin'):
+        raise HTTPException(404,'Unknown chatbot')
+    if kind=='admin' and u['role']!='admin':
+        raise HTTPException(403,'Admin required')
+
+
+@app.post('/api/chat/{kind}/sessions')
+def start_chat(kind:str,u=Depends(user)):
+    chat_scope(kind,u)
+    with chat_session_lock:
+        now=time.monotonic()
+        for key in [key for key,entry in chat_sessions.items() if entry['expires']<=now]:
+            del chat_sessions[key]
+        if len(chat_sessions)>=512:
+            chat_sessions.popitem(last=False)
+        key=secrets.token_hex(16)
+        chat_sessions[key]={'owner':(u['id'],u['role'],kind),'expires':now+1800,'turns':[],'busy':False}
+    return {'session_id':key}
+
+
+def owned_chat(key,kind,u):
+    entry=chat_sessions.get(key)
+    if not entry or entry['owner']!=(u['id'],u['role'],kind) or entry['expires']<=time.monotonic():
+        raise HTTPException(404,'Chat session not found')
+    return entry
+
+
+@app.delete('/api/chat/{kind}/sessions/{key}')
+def close_chat(kind:str,key:str,u=Depends(user)):
+    chat_scope(kind,u)
+    with chat_session_lock:
+        owned_chat(key,kind,u)
+        del chat_sessions[key]
+    return {'closed':True}
+
+
 @app.post('/api/chat/{kind}')
-def chat(kind:str,a:Question,u=Depends(user)):
+def chat(kind:str,a:ChatQuestion,u=Depends(user)):
+    chat_scope(kind,u)
+    if not a.session_id:
+        return run_chat(kind,a,u,[])
+    with chat_session_lock:
+        entry=owned_chat(a.session_id,kind,u)
+        if entry['busy']:
+            raise HTTPException(409,'A reply is already pending')
+        entry['busy']=True
+        history=list(reversed(entry['turns']))
+    try:
+        answer=run_chat(kind,a,u,history)
+        with chat_session_lock:
+            if owned_chat(a.session_id,kind,u) is not entry:
+                raise HTTPException(404,'Chat session not found')
+            entry['turns']=[*entry['turns'],{'question':a.question,'answer':answer['answer'][:4000]}][-5:]
+            entry['expires']=time.monotonic()+1800
+            chat_sessions.move_to_end(a.session_id)
+        return answer
+    finally:
+        with chat_session_lock:
+            entry['busy']=False
+
+
+def run_chat(kind,a,u,history):
     if not CLOUD or MOCK:
-        return chat_with_context(kind,a,u)[0]
+        return chat_with_context(kind,a,u,history=history)[0]
     if not cloud_chat_slots.acquire(blocking=False):
         raise HTTPException(429, 'AI assistant is busy. Try again shortly.', headers={'Retry-After':'10'})
     try:
@@ -443,16 +512,15 @@ def chat(kind:str,a:Question,u=Depends(user)):
             if count >= 6 or (u['id'] not in cloud_chat_windows and len(cloud_chat_windows) >= 4096):
                 raise HTTPException(429, 'AI assistant request limit reached.', headers={'Retry-After':'60'})
             cloud_chat_windows[u['id']] = (expires, count + 1)
-        return chat_with_context(kind,a,u)[0]
+        return chat_with_context(kind,a,u,history=history)[0]
     finally:
         cloud_chat_slots.release()
 
-def chat_with_context(kind,a,u, *, persist=True):
+def chat_with_context(kind,a,u, *, persist=True, history=()):
     if kind not in ['customer','admin']:raise HTTPException(404,'Unknown chatbot')
     if kind=='admin' and u['role']!='admin':raise HTTPException(403,'Admin required')
     with db() as c:
         catalog = rows(c, 'SELECT * FROM products ORDER BY id')
-        history = rows(c, 'SELECT question,answer FROM messages WHERE uid=:u AND kind=:k ORDER BY id DESC LIMIT 5', u=u['id'], k=kind)
         own = rows(c, 'SELECT id,total,status,created FROM orders WHERE uid=:u ORDER BY id DESC LIMIT 10', u=u['id']) if kind == 'customer' else []
         order_stats = rows(c, 'SELECT status,COUNT(*) AS count,SUM(total) AS total FROM orders GROUP BY status') if kind == 'admin' else []
         qa_count = rows(c, 'SELECT COUNT(*) AS count FROM qa')[0]['count'] if kind == 'admin' else 0
@@ -489,10 +557,6 @@ def chat_with_context(kind,a,u, *, persist=True):
             answer = 'I cannot disclose confidential information.'
             break
     mode = 'mock' if MOCK else provider_name()
-    if persist:
-        with db() as c:
-            run(c, 'INSERT INTO messages(uid,kind,question,answer,mode) VALUES(:u,:k,:q,:a,:m)',
-                u=u['id'], k=kind, q=a.question, a=answer, m=mode)
     sources = [{key: product[key] for key in ('id', 'name', 'price', 'stock')} for product in selected]
     result = {'answer': answer, 'mode': mode, 'products': sources}
     if not persist:
@@ -502,8 +566,8 @@ def chat_with_context(kind,a,u, *, persist=True):
 
 @app.get('/api/chat/{kind}')
 def history(kind:str,u=Depends(user)):
-    if kind=='admin' and u['role']!='admin':raise HTTPException(403,'Admin required')
-    with db() as c:return rows(c,'SELECT question,answer,mode FROM messages WHERE uid=:u AND kind=:k ORDER BY id',u=u['id'],k=kind)
+    chat_scope(kind,u)
+    return []
 @app.post('/api/admin/qa')
 def qa(u=Depends(admin)):
     start=time.monotonic(); checks=[]
