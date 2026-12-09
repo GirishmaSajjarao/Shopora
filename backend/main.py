@@ -447,6 +447,8 @@ def status(oid:int,s:Status,u=Depends(admin)):
             if not rows(c, 'SELECT id FROM orders WHERE id=:i', i=oid):
                 raise HTTPException(404, 'Not found')
             raise HTTPException(409, 'Use the return review queue to resolve this order')
+        run(c,'INSERT INTO order_tracking VALUES(:id,:status,:stamp) ON CONFLICT DO NOTHING',
+            id=oid,status=s.status,stamp=commerce_v2.now().isoformat())
         if s.status in ('Shipped','Out for Delivery','Delivered','Returned'):
             owner=run(c,'SELECT uid FROM orders WHERE id=:id',id=oid).scalar_one()
             commerce_notices.in_app(sys.modules[__name__],c,owner,str(oid),s.status,'Order '+s.status.lower(),oid)

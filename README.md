@@ -116,3 +116,7 @@ The Returns Center supports evidence on eligible damage, defect and wrong-item c
 ### Demonstration limits
 
 Evidence uses private PostgreSQL storage capped at 24 MiB across this demonstration. Replacements reserve stock and record simulated tracking. The deployment uses the existing free-tier services, and payments, refunds and fulfillment remain simulated. See the final validation report for the verified deployment identifiers and hosted evaluation runs. [Final validation](docs/FINAL_VALIDATION_REPORT.md)
+
+## Shopora V2.2
+
+The customer account center brings together private profiles, order records, saved addresses, security, notifications, returns and support. Regular assistants now open fresh with active-session context. Wishlist and product workflows include comparisons, verified reviews, alerts and simulated coupons. [Architecture](docs/SHOPORA_V22_ARCHITECTURE.md) · [Completion matrix](docs/SHOPORA_V22_COMPLETION_MATRIX.md)

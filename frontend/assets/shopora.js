@@ -226,7 +226,7 @@ const accountPage=act(async tab=>{
     }else if(tab==='privacy'){
         const prefs=response.preferences;
         body=`<h1>Privacy and preferences</h1><form class="card account-form" onsubmit="event.preventDefault();savePrivacy(this)">
-        ${[['history','Save recently viewed products'],['personalization','Personalize product suggestions'],['marketing','Opt in to marketing messages']].map(([key,label])=>
+        ${[['history','Save recently viewed products'],['personalization','Personalize product suggestions'],['marketing','Opt in to marketing messages'],['product_alerts','Allow subscribed product alerts']].map(([key,label])=>
           `<label><input name="${key}" type="checkbox" ${prefs[key]?'checked':''}> ${label}</label>`).join('')}
         <label>Theme <select name="theme">${['system','light','dark'].map(theme=>`<option ${theme===prefs.theme?'selected':''}>${theme}</option>`).join('')}</select></label><button>Save preferences</button></form>
         <section class="card"><h2>Manage account data</h2><button onclick="exportAccount()">Download account data</button></section>
@@ -253,7 +253,7 @@ const clearAccountHistory=act(async()=>{await api('account/viewed','DELETE');awa
 const createSupportTicket=act(async form=>{await api('account/tickets','POST',accountForm(form));await accountPage('support');});
 const savePrivacy=act(async form=>{
     const data=accountForm(form);
-    await api('account/preferences','PUT',{theme:data.theme,history:!!data.history,personalization:!!data.personalization,marketing:!!data.marketing});
+    await api('account/preferences','PUT',{theme:data.theme,history:!!data.history,personalization:!!data.personalization,marketing:!!data.marketing,product_alerts:!!data.product_alerts});
     if(data.theme==='system')localStorage.removeItem('shopora-theme');else localStorage.setItem('shopora-theme',data.theme);
     applyTheme();await accountPage('privacy');
 });
@@ -647,13 +647,18 @@ const showOrders=act(async selected=>{
     (orders.map(o=>`<article class="card" id="account-order-${o.id}" data-order-status="${esc(o.status)}" data-order-date="${esc(o.created.slice(0,10))}">
         <h2>Order #${o.id} ? ${esc(o.status)}</h2><p>${esc(o.created)} ? Simulated payment and delivery</p>
         <details ${Number(selected)===o.id?'open':''}><summary>Order details</summary><ul>${JSON.parse(o.items).map(item=>`<li>${esc(item.name)} ? ${item.qty}</li>`).join('')}</ul>
-        <p>Tracking: ${esc(o.status)}</p>${o.payment_id?`<p>Payment: ${esc(o.payment_state)}</p><button class="secondary" onclick="paymentReceipt('${esc(o.payment_id)}')">Payment summary</button><button class="secondary" onclick="downloadOrderReceipt(${o.id})">Download PDF receipt</button>`:''}
+        <p>Tracking: ${esc(o.status)}</p><button class="secondary" onclick="orderTracking(${o.id},this)">Show tracking timeline</button><ol aria-live="polite"></ol>${o.payment_id?`<p>Payment: ${esc(o.payment_state)}</p><button class="secondary" onclick="paymentReceipt('${esc(o.payment_id)}')">Payment summary</button><button class="secondary" onclick="downloadOrderReceipt(${o.id})">Download PDF receipt</button>`:''}
         <button class="secondary" onclick="buyAgain(this)" data-items="${esc(o.items)}">Buy again</button></details>
         ${o.return_state?`<p>Return: ${esc(o.return_state)}</p>`:
         o.status==='Delivered'?`<details><summary>Request a return</summary><form onsubmit="event.preventDefault();requestReturn(${o.id},this)">
         <label>Reason <select name="reason"><option>Damaged</option><option>Wrong item</option><option>No longer needed</option><option>Other</option></select></label>
         <label>Note <input name="note" maxlength="500"></label><button>Send for approval</button></form></details>`:''}</article>`).join('')||'<p>No orders yet.</p>')));
     if(selected)$('account-order-'+selected)?.scrollIntoView();
+});
+const orderTracking=act(async(id,button)=>{
+    const record=await api('account/orders/'+id+'/tracking');
+    const events=record.events.length?record.events:[{status:'Order created',stamp:record.created}];
+    button.nextElementSibling.innerHTML=events.map(event=>`<li>${esc(event.status)} ? ${esc(event.stamp)}</li>`).join('');
 });
 function filterAccountOrders(){
     const text=$('orderSearch').value.trim().toLowerCase(),status=$('orderStatus').value,date=$('orderDate').value;
@@ -771,8 +776,8 @@ function filterRefunds(){
         card.hidden=Boolean((state&&card.dataset.refundState!==state)||!card.textContent.toLowerCase().includes(query));
     });
 }
-function refundChart(title,values,format=String){
-    const rows=Object.entries(values).sort((a,b)=>b[1]-a[1]);
+function refundChart(title,values,format=String,ordered=false){
+    const rows=Object.entries(values).sort(ordered?(a,b)=>a[0].localeCompare(b[0]):(a,b)=>b[1]-a[1]);
     const largest=Math.max(1,...rows.map(row=>row[1]));
     return `<section class="card order-chart"><h3>${esc(title)}</h3>${rows.map(([label,value])=>`<div><span>${esc(label.replaceAll('_',' '))}</span><meter min="0" max="${largest}" value="${value}" aria-label="${esc(label)}"></meter><strong>${esc(format(value))}</strong></div>`).join('')||'<p>No data in this period.</p>'}</section>`;
 }
@@ -800,8 +805,8 @@ const reviewReturn=act(async(id,action)=>{
 const experienceAdmin=act(async()=>{
     const [stats,tickets,reviews,coupons,customers]=await Promise.all(['customer-experience','support','reviews','coupons','customers'].map(path=>api('admin/'+path)));
     render(`<h1>Customer experience</h1><button class="secondary" onclick="adminPage()">Back to administration</button>
-    <div class="suite-grid">${Object.entries(stats).map(([label,rows])=>refundChart(label.replaceAll('_',' '),rows,label==='daily_sales_minor'?v=>money(v/100):String)).join('')}</div>
-    <section class="card"><h2>Customer accounts</h2>${customers.map(row=>`<p>Customer #${row.id} ? ${esc(row.name||'Unnamed')} ? ${row.verified?'Verified':'Verification pending'}${row.removal?' ? Removal '+esc(row.removal):''}</p>`).join('')||'<p>No customer accounts.</p>'}</section>
+    <div class="suite-grid">${Object.entries(stats).map(([label,rows])=>refundChart(label.replaceAll('_',' '),rows,label==='daily_sales_minor'?v=>money(v/100):String,['daily_sales_minor','activity','refund_agent_tokens'].includes(label))).join('')}</div>
+    <section class="card"><h2>Customer accounts</h2>${customers.map(row=>`<p>Customer #${row.id} ? ${esc(row.name||'Unnamed')} ? ${row.verified?'Verified':'Verification pending'}${row.removal?' ? Removal '+esc(row.removal):''} ${row.removal==='requested'?`<button class="secondary" onclick="anonymizeCustomer(${row.id})">Review anonymization</button>`:''}</p>`).join('')||'<p>No customer accounts.</p>'}</section>
     <section class="card"><h2>Support tickets</h2>${tickets.map(row=>`<details><summary>${esc(row.subject)} ? ${esc(row.status)}</summary><p>${esc(row.description)}</p>
     <form class="account-form" onsubmit="event.preventDefault();manageSupport('${row.id}',this)">
     <label>Status <select name="status">${['open','in_progress','resolved'].map(state=>`<option ${state===row.status?'selected':''}>${state}</option>`).join('')}</select></label>
@@ -814,6 +819,11 @@ const experienceAdmin=act(async()=>{
     <label>Discount <input name="value" type="number" min="1" required></label><label>Minimum purchase INR <input name="minimum" type="number" min="0" value="0" required></label>
     <label>Expires <input name="expires" type="datetime-local" required></label><label>Uses <input name="max_uses" type="number" min="1" max="5000" required></label>
     <label>Eligible product ID <input name="product_id" type="number" min="1"></label><label>Eligible category <input name="category" maxlength="100"></label><button>Save coupon</button></form></section>`);
+});
+const anonymizeCustomer=act(async id=>{
+    const confirmation=prompt('Type ANONYMIZE REQUESTED ACCOUNT to complete this customer request.');
+    if(confirmation!=='ANONYMIZE REQUESTED ACCOUNT')return;
+    await api('admin/customers/'+id+'/anonymize','POST',{confirmation});await experienceAdmin();
 });
 const manageSupport=act(async(id,form)=>{await api('admin/support/'+id,'PUT',accountForm(form));await experienceAdmin();});
 const moderateReview=act(async(uid,pid,state)=>{await api('admin/reviews/'+uid+'/'+pid+'/'+state,'PUT');await experienceAdmin();});
@@ -875,7 +885,7 @@ const adminPage=act(async()=>{
       <h2>Refund analytics ? last 90 days</h2>
       <section class="card"><p>${analytics.requests} requests ? ${analytics.approval_rate===null?'Approval rate unavailable':Math.round(analytics.approval_rate*100)+'% approved'} ? ${money(analytics.refunded_minor/100)} refunded</p>
       <p>Average review time ${analytics.average_processing_seconds===null?'unavailable':Math.round(analytics.average_processing_seconds/60)+' minutes'}</p></section>
-      <div class="suite-grid">${refundChart('Refund reasons',analytics.reasons)}${refundChart('Department distribution',analytics.departments)}${refundChart('Refunded by month',analytics.monthly_minor,value=>money(value/100))}</div>
+      <div class="suite-grid">${refundChart('Refund reasons',analytics.reasons)}${refundChart('Department distribution',analytics.departments)}${refundChart('Refunded by month',analytics.monthly_minor,value=>money(value/100),true)}</div>
       <h2>Replacement fulfillment</h2>${replacements.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>
       ${(item.state==='REQUESTED'?['approve','reject']:item.state==='APPROVED'?['ship']:item.state==='SHIPPED'?['deliver']:[]).map(action=>`<button onclick="reviewReplacement('${esc(item.id)}','${esc(item.version)}','${action}')">${esc(action)}</button>`).join('')}</article>`).join('')||'<p>No replacement requests.</p>'}
       <details class="card"><summary>Agent operations</summary>${agentRuns.map(run=>`<article><h3>${esc(run.state)} ? ${esc(run.id)}</h3><p>${esc(run.metrics.provider)} ? ${esc(run.metrics.model)} ? ${run.metrics.tokens} tokens ? ${run.metrics.latency_ms} ms</p><p>${esc(run.metrics.tools.map(tool=>tool.tool+' '+tool.outcome).join(' ? '))}</p>${run.metrics.citations.length?`<p>${esc(run.metrics.citations.join(', '))}</p>`:''}${run.metrics.error?`<p>${esc(run.metrics.error)}</p>`:''}</article>`).join('')||'<p>No agent runs recorded.</p>'}</details>

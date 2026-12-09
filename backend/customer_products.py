@@ -194,6 +194,9 @@ def install(m):
         import uuid
         with m.db() as c:
             m.run(c,'UPDATE users SET id=id WHERE id=:uid',uid=u['id'])
+            raw=m.run(c,'SELECT data FROM customer_preferences WHERE uid=:uid',uid=u['id']).scalar_one_or_none()
+            if raw and not json.loads(raw).get('product_alerts',True):
+                raise HTTPException(409,'Enable product alerts in your notification preferences')
             if m.run(c,'SELECT count(*) FROM product_alerts WHERE uid=:uid',uid=u['id']).scalar_one()>=25:
                 raise HTTPException(409,'Alert subscription limit reached')
             if not m.rows(c,'SELECT id FROM products WHERE id=:id',id=pid):
@@ -235,14 +238,17 @@ def install(m):
                 'notifications':"SELECT state AS label,count(*) AS count FROM commerce_outbox GROUP BY state",
                 'activity':"SELECT substr(created,1,10) AS label,count(DISTINCT uid) AS count FROM account_security_events WHERE event='Signed in' GROUP BY substr(created,1,10)",
                 'inventory':"SELECT category AS label,count(*) AS count FROM products WHERE stock<5 GROUP BY category",
-                'agent_tokens':"SELECT substr(created,1,10) AS label,count(*) AS count FROM refund_agent_runs GROUP BY substr(created,1,10)",
             }
             result={key:{str(row['label']):row['count'] for row in m.rows(c,sql)} for key,sql in queries.items()}
+            tokens=Counter()
+            for row in m.rows(c,'SELECT created,metrics FROM refund_agent_runs ORDER BY created DESC LIMIT 2000'):
+                tokens[row['created'][:10]]+=json.loads(row['metrics']).get('tokens',0)
+            result['refund_agent_tokens']=dict(sorted(tokens.items()))
             sold=Counter()
-            for row in m.rows(c,'SELECT o.items FROM orders o JOIN payments p ON p.order_id=o.id WHERE p.captured>p.refunded'):
+            for row in m.rows(c,'SELECT o.items FROM orders o JOIN payments p ON p.order_id=o.id WHERE p.captured>0'):
                 for item in json.loads(row['items']):
                     sold[item['category']]+=item['qty']
-            result['units_by_department']=dict(sold)
+            result['purchased_units_by_department']=dict(sold)
         return result
 
     @m.app.get('/api/admin/customers')

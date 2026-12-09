@@ -146,6 +146,7 @@ def checkout(m,a,uid):
                         "(:u,:total,'Order Placed',:items,:address,:ref) RETURNING id",u=uid,total=total,
                         items=json.dumps(items),address=a.address,ref=ref).scalar_one()
             m.run(c,'DELETE FROM cart WHERE uid=:u',u=uid)
+            m.run(c,"INSERT INTO order_tracking VALUES(:id,'Order Placed',:stamp)",id=oid,stamp=stamp)
             for item in items:
                 m.run(c,'INSERT INTO payment_items VALUES(:oid,:pid,:qty,:unit,0)',
                       oid=oid,pid=item['id'],qty=item['qty'],unit=item['price']*100)
@@ -345,6 +346,8 @@ def review(m,c,rid,approval,admin):
         if paid=='REFUNDED':
             status='Cancelled' if data['reason']=='cancel_order' else 'Refunded'
             m.run(c,'UPDATE orders SET status=:status WHERE id=:id',status=status,id=row['order_id'])
+            m.run(c,'INSERT INTO order_tracking VALUES(:id,:status,:stamp) ON CONFLICT DO NOTHING',
+                  id=row['order_id'],status=status,stamp=stamp)
             if status=='Cancelled':
                 for line in data['lines']:
                     if m.run(c,'UPDATE products SET stock=stock+:qty WHERE id=:id',

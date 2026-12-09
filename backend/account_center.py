@@ -29,6 +29,7 @@ class Preferences(BaseModel):
     history: bool = False
     personalization: bool = False
     marketing: bool = False
+    product_alerts: bool = True
     theme: str = Field(default='system',pattern=r'^(system|light|dark)$')
 
 
@@ -40,6 +41,10 @@ class Ticket(BaseModel):
 class TicketUpdate(BaseModel):
     status: str = Field(pattern=r'^(open|in_progress|resolved)$')
     reply: str = Field(default='',max_length=1500)
+
+
+class Anonymize(BaseModel):
+    confirmation: str = Field(pattern=r'^ANONYMIZE REQUESTED ACCOUNT$')
 
 
 class Removal(BaseModel):
@@ -62,6 +67,9 @@ def install(m):
         m.run(c,"""CREATE TABLE IF NOT EXISTS account_tickets(
               id TEXT PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),subject TEXT NOT NULL,
               description TEXT NOT NULL,status TEXT NOT NULL,reply TEXT NOT NULL,created TEXT NOT NULL)""")
+        m.run(c,"""CREATE TABLE IF NOT EXISTS order_tracking(
+              order_id INTEGER NOT NULL REFERENCES orders(id),status TEXT NOT NULL,stamp TEXT NOT NULL,
+              PRIMARY KEY(order_id,status))""")
         m.run(c,"""CREATE TABLE IF NOT EXISTS account_removal(
               uid INTEGER PRIMARY KEY REFERENCES users(id),created TEXT NOT NULL,status TEXT NOT NULL)""")
 
@@ -72,7 +80,7 @@ def install(m):
 
     def settings(c,uid):
         row=m.run(c,'SELECT data FROM customer_preferences WHERE uid=:uid',uid=uid).scalar_one_or_none()
-        return json.loads(row) if row else Preferences().model_dump()
+        return Preferences.model_validate_json(row).model_dump() if row else Preferences().model_dump()
 
     def profile(c,u):
         row=m.rows(c,'SELECT name,mobile,created,CASE WHEN avatar IS NULL THEN 0 ELSE 1 END AS avatar '
@@ -173,6 +181,8 @@ def install(m):
             m.run(c,'UPDATE users SET id=id WHERE id=:uid',uid=u['id'])
             m.run(c,'INSERT INTO customer_preferences VALUES(:uid,:data) ON CONFLICT(uid) DO UPDATE SET data=excluded.data',
                   uid=u['id'],data=data.model_dump_json())
+            if not data.product_alerts:
+                m.run(c,'DELETE FROM product_alerts WHERE uid=:uid',uid=u['id'])
             if not data.history:
                 m.run(c,'DELETE FROM customer_viewed WHERE uid=:uid',uid=u['id'])
         return data
@@ -210,6 +220,15 @@ def install(m):
             m.run(c,'UPDATE users SET id=id WHERE id=:uid',uid=u['id'])
             m.run(c,'DELETE FROM customer_viewed WHERE uid=:uid',uid=u['id'])
         return {'cleared':True}
+
+    @m.app.get('/api/account/orders/{oid}/tracking')
+    def tracking(oid:int,u=Depends(customer)):
+        with m.db() as c:
+            orders=m.rows(c,'SELECT id,status,created FROM orders WHERE id=:id AND uid=:uid',id=oid,uid=u['id'])
+            if not orders:
+                raise HTTPException(404,'Order not found')
+            return {**orders[0],'events':m.rows(c,'SELECT status,stamp FROM order_tracking WHERE order_id=:id '
+                                                'ORDER BY stamp',id=oid)}
 
     @m.app.get('/api/account/orders/{oid}/receipt')
     def order_receipt(oid:int,u=Depends(customer)):
@@ -308,3 +327,27 @@ def install(m):
             m.run(c,"INSERT INTO account_removal VALUES(:uid,:stamp,'requested') ON CONFLICT(uid) DO NOTHING",
                   uid=u['id'],stamp=now().isoformat())
         return {'status':'requested'}
+
+
+    @m.app.post('/api/admin/customers/{uid}/anonymize')
+    def anonymize(uid:int,data:Anonymize,u=Depends(m.admin)):
+        from account_security import record,revoke
+        with m.db() as c:
+            if not m.run(c,"UPDATE users SET id=id WHERE id=:uid AND role='customer'",uid=uid).rowcount:
+                raise HTTPException(404,'Customer not found')
+            if not m.run(c,"UPDATE account_removal SET status='completed' WHERE uid=:uid AND status='requested'",
+                         uid=uid).rowcount:
+                raise HTTPException(409,'Customer consent request is required')
+            email=m.run(c,'SELECT email FROM users WHERE id=:uid',uid=uid).scalar_one()
+            m.run(c,'DELETE FROM email_codes WHERE email=:email',email=email)
+            for table in ('customer_profiles','customer_addresses','customer_preferences','customer_viewed','product_alerts',
+                          'account_challenges','wishlist','wishlist_prices','cart'):
+                m.run(c,f'DELETE FROM {table} WHERE uid=:uid',uid=uid)
+            m.run(c,"UPDATE orders SET address='[removed]' WHERE uid=:uid",uid=uid)
+            m.run(c,"UPDATE account_tickets SET description='[removed]',subject='[removed]',reply='' WHERE uid=:uid",uid=uid)
+            m.run(c,"UPDATE product_reviews SET body='[removed]',state='rejected' WHERE uid=:uid",uid=uid)
+            m.run(c,'UPDATE users SET email=:email,password=:password,verified=0 WHERE id=:uid',
+                  email=f'removed-{uuid.uuid4().hex}@example.invalid',password=m.password(uuid.uuid4().hex),uid=uid)
+            revoke(m,c,uid)
+            record(m,c,uid,'Account anonymized')
+        return {'status':'completed'}

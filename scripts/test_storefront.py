@@ -317,7 +317,9 @@ def storefront_url(static_dir):
         yield BASE
         return
     handler = partial(StaticHandler, directory=static_dir)
-    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+    class StorefrontServer(ThreadingHTTPServer):
+        request_queue_size=64
+    with StorefrontServer(('127.0.0.1', 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

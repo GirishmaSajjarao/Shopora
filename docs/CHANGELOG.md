@@ -35,3 +35,7 @@ Added tool-calling refund assistance, simulated payment and refund accounting, a
 ## Shopora V2.1
 
 The release adds private photo evidence, stock-checked simulated replacements, exact discounted and taxed refunds, pre-dispatch cancellation, cited policy retrieval, administrator analytics, and a persistent branded Brevo outbox. These changes add tables without deleting the V2 ledger or Quality Lab history. The prior V2 stable tag remains available for rollback.
+
+## V2.2
+
+Introduces disposable regular assistant sessions and the private customer account center, live catalogue-based comparisons, verified review moderation, subscribed inventory alerts, and checkout coupon reconciliation.
