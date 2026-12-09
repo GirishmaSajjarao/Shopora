@@ -39,3 +39,9 @@ The release adds private photo evidence, stock-checked simulated replacements, e
 ## V2.2
 
 Introduces disposable regular assistant sessions and the private customer account center, live catalogue-based comparisons, verified review moderation, subscribed inventory alerts, and checkout coupon reconciliation.
+
+## V2.3 Quality Lab Report Center
+
+- Replaced the stacked history list with searchable, paginated table, card and virtual folder views.
+- Added report details, private favorites and archives, compatible comparisons, historical analytics and bulk ZIP downloads.
+- Added backward-compatible report indexes for SQLite and PostgreSQL and preserved existing job runners, exports and evidence.

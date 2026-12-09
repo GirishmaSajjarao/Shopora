@@ -1045,7 +1045,7 @@ const qaPage=act(async()=>{
     if(remoteQueueActive)pollWorkerQueue([]);
     updateWorkerMetric();
     $('view').addEventListener('click',copyQaResult);
-    mountReportCenter();
+    mountReportCenter(capabilities);
     await refreshJobs();
 });
 function copyQaResult(event){

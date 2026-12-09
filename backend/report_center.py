@@ -240,7 +240,7 @@ def install(m):
             global_counts=m.rows(c,'SELECT outcome,execution,count(*) AS count,sum(passed) AS passed,sum(failed) AS failed '
                                 'FROM qa_report_index GROUP BY outcome,execution')
             latest=m.run(c,'SELECT max(created) FROM qa_report_index').scalar_one()
-            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT state FROM evaluation_jobs WHERE state IN ('queued','running') "
+            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT state FROM evaluation_jobs WHERE state IN ('queued','running','dispatching','retry_pending') "
                        "UNION ALL SELECT status FROM qa_jobs WHERE status IN ('queued','running')) AS active GROUP BY state")
             timeline=m.rows(c,'SELECT substr(i.created,1,10) AS day,count(*) AS count,avg(i.duration) AS duration,'
                            'sum(i.passed) AS passed,sum(i.failed) AS failed'+source+where+
@@ -272,7 +272,7 @@ def install(m):
                        'FROM evaluation_jobs WHERE run_id=:id',id=rid)
         data=presentation(json.loads(row.pop('results')),(m.SECRET,))
         return {**row,'tags':json.loads(row['tags']),'summary':summary(rid,row['created'],data),
-                'report':data,'job':jobs[0] if jobs else None}
+                'report':data,'job':presentation(jobs[0],(m.SECRET,)) if jobs else None}
 
     @m.app.put('/api/admin/report-center/{rid}')
     def annotate(rid:int,data:Annotation,u=Depends(m.admin)):

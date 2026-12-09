@@ -27,9 +27,10 @@ function selectOptions(values,current,name){
     return values.map(key=>'<option value="'+esc(key)+'" '+(key===current?'selected':'')+'>'+
         esc(asReportLabel(name,key))+'</option>').join('');
 }
-function mountReportCenter(){
+function mountReportCenter(capabilities){
     const target=$('reportCenter');
     if(!target)return;
+    reportState.available=Object.values(capabilities.execution_by_suite||{}).filter(mode=>mode!=='unavailable').length;
     target.innerHTML=`
     <div class="report-controls card">
       <div class="report-toolbar">
@@ -161,8 +162,8 @@ function renderReportControls(data){
     const passed=add(groups,'passed'),failed=add(groups,'failed');
     const summary=[['Reports',add(groups,'count')],['Passed runs',add(groups.filter(r=>r.outcome==='passed'),'count')],
         ['Failed runs',add(groups.filter(r=>r.outcome==='failed'),'count')],['Case pass rate',passed+failed?(100*passed/(passed+failed)).toFixed(1)+'%':'—'],
-        ['Running',jobs.running||0],['Queued',jobs.queued||0],['Cloud',execution('github_actions')],['Direct Render',execution('direct_render')],
-        ['Local worker',execution('local_worker')],['Latest',asDate(data.latest)]];
+        ['Running',(jobs.running||0)+(jobs.dispatching||0)],['Queued',(jobs.queued||0)+(jobs.retry_pending||0)],['Cloud',execution('github_actions')],['Direct Render',execution('direct_render')],
+        ['Local worker',execution('local_worker')],['Available frameworks',reportState.available],['Latest',asDate(data.latest)]];
     $('reportSummary').innerHTML=summary.map(([label,value])=>`<article class="card"><small>${label}</small><strong>${esc(value)}</strong></article>`).join('');
 }
 function renderReportResults(data){

@@ -49,3 +49,7 @@ Same-commit restart `dep-dccf1ptbedkc73dvqjog` preserved 19 PostgreSQL tables, t
 Runtime commit `471ee7d` reached production as `dep-dccg0pk9v7es73alo6a0` and passed a same-commit persistence redeploy as `dep-dccg44s0916s73flrgug`. Main CI and Pages passed. Render stayed on the Free plan. Live email delivery was pending at this checkpoint and later passed. [Main CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48250669496) · [Pages](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48250669628) · [Validation](FINAL_VALIDATION_REPORT.md)
 
 The Quality Lab correction reached production as app commit `380284e`, with worker image pin `ca853af`. Render deployment `dep-dcchqguc6qcc73dq0cgg` preserved existing records and evaluation history. Brevo OTP delivery and password recovery completed the V2.2 release gate. [Production results](FINAL_VALIDATION_REPORT.md)
+
+## V2.3 Report Center rollout
+
+The dedicated Report Center branch was published with feature commit 5bbee23. The V2.2 stable tag is retained for rollback. [Feature branch Linux CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48276629755)

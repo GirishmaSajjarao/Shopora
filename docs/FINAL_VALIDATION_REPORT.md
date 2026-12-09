@@ -197,3 +197,7 @@ The real public browser submitted every card. The laptop evaluation worker count
 | Promptfoo live | GitHub Actions with Groq | 40 | 4/4 passed. Original failed report 35 remains in history. [Run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48269330828) |
 
 All nine reports exported as PDF, Excel, CSV and JSON. Main runtime `380284e` and worker workflow `ca853af` were tested independently. The exact-runtime redeploy `dep-dcchqguc6qcc73dq0cgg` matched 32 PostgreSQL table fingerprints and retained prior sessions, reports and all cloud job states. Brevo delivered the real synthetic registration OTP and password recovery code. Recovery accepted its token once and revoked the prior session. The branch CI ran 110 Pytest cases and the networkless adapter tests. The Render Free image smoke test peaked at 75 MiB. No paid service was enabled. [Runtime feature CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48267847962) · [Runtime main CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48268829392) · [Runner-pin CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48268887638)
+
+## Shopora V2.3 Report Center verification
+
+Initial local validation passed 111 Pytest tests. Chromium passed the storefront and Quality Lab regression, including all four individual download formats, ZIP download, archive restoration and eight viewport widths. Production verification is tracked in the V2.3 deployment record.
