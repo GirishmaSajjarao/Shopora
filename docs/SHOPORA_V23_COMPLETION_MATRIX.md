@@ -13,3 +13,14 @@
 | 16?17 | Added SQLite and PostgreSQL tables, administrator checks, bound queries, limits and output redaction. |
 | 18?19 | Preserved the existing offline tests and nine suite entry points. Added API and browser regressions for report navigation and management. |
 | 20?22 | Release acceptance requires successful Linux CI, production deploy, browser checks, persistence verification and a stable tag. See the final validation and deployment records for verified release status. |
+
+## Production acceptance evidence
+
+| Area | Verified result |
+| --- | --- |
+| Report history | All 40 V2.2 QA evidence fingerprints matched after the rollout. |
+| Report Center | Live administrator browser passed navigation, filtering, sorting, pagination, comparisons, analytics, exports, private annotations, archive and restore. |
+| Direct and hosted work | Direct smoke report 41 and GitHub-hosted DeepEval report 42 appeared in their expected categories. |
+| Data persistence | All 42 QA records and the verified commerce, user, job and report tables matched after redeploy. |
+| Public deployment | Render Free at deployment dep-dccima5bedkc73ebshm0. The Pages preview and published script returned HTTP 200. |
+| Known operating limits | Older records retain unknown metadata. View preference is browser-local. The scheduled cloud worker checks hourly without an immediate-dispatch token. |

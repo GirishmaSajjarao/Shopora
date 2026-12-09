@@ -53,3 +53,8 @@ The Quality Lab correction reached production as app commit `380284e`, with work
 ## V2.3 Report Center rollout
 
 The dedicated Report Center branch was published with feature commit 5bbee23. The V2.2 stable tag is retained for rollback. [Feature branch Linux CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48276629755)
+
+- Feature candidate 02b1ac88878a7f40467f877894ed17fa3eb40e18 passed the full branch workflow and reached main via fast-forward. Render accepted rollout dep-dccil2c9v7es73ap8480 using the existing Free service. [Passing branch CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48278492358)
+
+- Render reported live and logged successful application startup. The production audit verified all 40 previous QA records before new acceptance tests ran. The direct smoke and GitHub-hosted checks produced reports 41 and 42.
+- A same-commit redeploy completed as dep-dccima5bedkc73ebshm0. Row fingerprints matched for the verified commerce, QA, queue and account tables. The public app and GitHub Pages preview served successfully. [Main offline workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279458749)

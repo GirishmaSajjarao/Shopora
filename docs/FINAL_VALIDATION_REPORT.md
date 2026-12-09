@@ -201,3 +201,15 @@ All nine reports exported as PDF, Excel, CSV and JSON. Main runtime `380284e` an
 ## Shopora V2.3 Report Center verification
 
 Initial local validation passed 111 Pytest tests. Chromium passed the storefront and Quality Lab regression, including all four individual download formats, ZIP download, archive restoration and eight viewport widths. Production verification is tracked in the V2.3 deployment record.
+
+- Release candidate 02b1ac88878a7f40467f877894ed17fa3eb40e18 passed Linux CI, including PostgreSQL commerce and restart checks, Docker Compose, full and Render Free builds, framework controls, Chromium and the Pages subdirectory tests. The initial branch failure was traced to the Pages asset allowlist and corrected before merging. [Passing feature workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48278492358)
+- The V2.2 to V2.3 migration rehearsal used a disposable Neon schema. It indexed the seeded QA report while preserving its data fingerprint, both seeded orders and the three refund transactions. The isolated smoke also passed customer account and chat checks.
+- Before the rollout, read-only production verification recorded 40 original QA reports, 38 evaluation jobs, 308 products, 22 users, 10 orders and 9 refund requests.
+
+- Authenticated production Chromium verified table, card and metric-folder views, search, combined environment filtering, sorting, pagination, report previews, all four exports, ZIP, comparison and analytics. DeepEval reports 26 and 29 compared successfully. A mixed DeepEval and Ragas selection produced the configuration warning. The browser switched themes and fit a 390 px viewport.
+- The production evidence audit matched all 40 original QA reports by ID and content hash. The browser added direct Render smoke report 41. Independent GitHub-hosted DeepEval 3.7.8 published report 42 for the deterministic Tool Correctness case EV-52. It passed with a recorded score of 1.0 and used no live model quota. [Cloud execution](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279693803)
+- The same-commit Render redeploy dep-dccima5bedkc73ebshm0 preserved all 42 reports, 42 report summaries, the administrator annotation, the existing authenticated session, and the checked commerce and account tables. Health and readiness passed on persistent PostgreSQL. [Public application](https://shopora-0xlw.onrender.com/)
+- The Pages workflow passed and the public preview and Report Center script returned HTTP 200. [Pages workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279458712) ? [Public preview](https://girishmasajjarao.github.io/Shopora/)
+- The Render plan remained Free. No paid service was enabled. Scheduled cloud dispatch remains hourly because the optional immediate-dispatch token is absent.
+
+The main branch workflow passed for the deployed commit. The stable tag shopora-v2.3-quality-lab-stable identifies that exact tested runtime. [Main workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279458749)

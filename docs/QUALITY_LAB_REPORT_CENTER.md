@@ -9,3 +9,7 @@ Export a single report from its preview as PDF, Excel, CSV or JSON. To export up
 Select two to four reports to compare. Score and duration changes are computed only for reports with the same framework, metric, dataset, provider, model, environment, evaluation mode, versions, case IDs and thresholds. Intentionally failing probes appear as negative controls and are excluded from the evaluated-case pass rate. Comparable score trends require a matching configuration.
 
 The active queue above Test History retains cloud execution, cancellation and retry controls. Use **View report** on a completed job or open the GitHub Actions link when the execution stored a run ID.
+
+Cloud jobs run on GitHub-hosted runners. With no deployment dispatch token, the scheduled worker polls hourly. A repository maintainer can dispatch the workflow immediately with the queued job ID. The Report Center still shows the job state and links the published report when ready.
+
+Legacy records with incomplete metadata keep their original execution evidence. Layout preference is per browser. Report labels, tags, favorites and archive state follow the administrator account.
