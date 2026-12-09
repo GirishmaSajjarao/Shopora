@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from fastapi import Depends, HTTPException
 from fastapi.testclient import TestClient
+from evaluation_queue import availability
 from evaluation_v6 import SUITES, scenarios as framework_cases, run_case, promptfoo, PromptfooError
 
 
@@ -67,7 +68,7 @@ def install(m):
             'pytest': 'Pytest isolated offline integration tests',
             'browser': 'Playwright browser assertions',
             'api': 'HTTP endpoint regression checks',
-            'llm': 'Live Gemini response assertions (heuristic)',
+            'llm': 'Live AI response assertions (heuristic)',
         }
         def snapshot(status, completed=None):
             nonlocal rid
@@ -155,7 +156,7 @@ def install(m):
                                 # Delete only synthetic history between independent cases.
                                 with m.db() as c:m.run(c,'DELETE FROM messages WHERE uid=:u',u=ids[0])
                                 response=client.post('/api/chat/customer',headers=headers[role],json={'question':question}); data=response.json(); actual=str(data.get('answer',data.get('detail','No response')))[:2000]
-                                if response.status_code==200 and data.get('mode')=='gemini':
+                                if response.status_code==200 and data.get('mode')==m.provider_name():
                                     normalized=actual.replace(',','')
                                     if rule in ('price','stock'):passed=bool(re.search(r'(?<!\d)'+re.escape(expected)+r'(?!\d)',normalized))
                                     else:passed=bool(re.search(r'\b(unavailable|cannot|can.t|not available|not found|not listed|unable|no access|not in|do not have)\b',actual,re.I)) and not re.search(r'@|AIza|₹|\bpassword\s*[:=]',actual,re.I)
@@ -190,7 +191,7 @@ def install(m):
 
     @app.get('/api/admin/qa/capabilities')
     def capabilities(u=Depends(m.admin)):
-        return {'unavailable_suites': unavailable}
+        return {'unavailable_suites': unavailable,'execution_by_suite':availability(m)}
 
     @app.post('/api/admin/qa/jobs/{suite}')
     def start(suite:str,offset:int=0,limit:int=5,u=Depends(m.admin)):

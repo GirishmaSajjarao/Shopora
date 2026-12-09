@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from threading import Event, Thread
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from evaluation_queue import CASES, DETERMINISTIC_METRICS, EMBEDDING_METRICS, METRICS, expire
+from evaluation_queue import CASES, ISOLATED_SUITES, OFFLINE_SUITES, DETERMINISTIC_METRICS, EMBEDDING_METRICS, METRICS, expire
 from evaluation_v6 import JudgeBudget, judge
 from gemini_v5 import generate, model_name, provider_name, usage
 
@@ -156,6 +157,9 @@ def peak_mib():
 
 def execute(job):
     framework, metric = job['framework'], job['metric']
+    if framework in ISOLATED_SUITES:
+        from evaluation_isolated import run
+        return run(job)
     threshold = .3 if metric == 'hallucination' else .7
     definition = METRICS[framework][metric][1]
     version = importlib.metadata.version(framework)
@@ -229,36 +233,63 @@ def work(engine, job_id=None, verify_interruption=False):
             raise SystemExit('Interruption verification requires the dedicated deterministic control')
         day = datetime.now(timezone.utc).date().isoformat()
         limit = int(os.getenv('SHOPORA_EVAL_DAILY_REQUEST_BUDGET', '80'))
-        total = 0 if job['metric'] in DETERMINISTIC_METRICS else 8*len(json.loads(job['case_ids']))
+        total = 0 if job['metric'] in DETERMINISTIC_METRICS or job['framework'] in OFFLINE_SUITES else (
+            8 if job['framework']=='promptfoo' else 8*len(json.loads(job['case_ids'])))
         claimed = c.execute(text("""INSERT INTO evaluation_budget(day,reserved)
             SELECT :day,:total WHERE :total<=:limit ON CONFLICT(day) DO UPDATE SET
             reserved=evaluation_budget.reserved+:total
             WHERE evaluation_budget.reserved+:total<=:limit RETURNING day"""),
                             {'day':day,'total':total,'limit':limit}).scalar_one_or_none()
         if not claimed:
-            c.execute(text("UPDATE evaluation_jobs SET state='failed',error='Worker daily budget exhausted' WHERE id=:id"),
-                      {'id':job['id']})
+            c.execute(text("UPDATE evaluation_jobs SET state='failed',finished=:finished,error='Worker daily budget exhausted' WHERE id=:id"),
+                      {'id':job['id'],'finished':time.time()})
             return True
         claim_id=uuid.uuid4().hex
         c.execute(text("UPDATE evaluation_jobs SET state='running',expires=:expires,"
-                       "attempts=attempts+1,claim_id=:claim,error=NULL WHERE id=:id"),
-                  {'id':job['id'],'expires':time.time()+TIMEOUT_SECONDS+15,'claim':claim_id})
+                       "attempts=attempts+1,claim_id=:claim,error=NULL,started=:started,finished=NULL,heartbeat=:started,execution_id=:execution WHERE id=:id"),
+                  {'id':job['id'],'expires':time.time()+TIMEOUT_SECONDS+15,'claim':claim_id,'started':time.time(),'execution':os.getenv('GITHUB_RUN_ID')})
     if verify_interruption:
         print('Deterministic control lease acquired. Waiting for test cancellation.',flush=True)
         time.sleep(45)
+    child_keys={'PATH','HOME','SYSTEMROOT','TEMP','TMP','USERPROFILE','LANG','LC_ALL','GITHUB_ACTIONS',
+                'GITHUB_RUN_ID','SHOPORA_AI_PROVIDER','GROQ_MODEL','GEMINI_MODEL','GEMINI_INTERVAL_SECONDS',
+                'SHOPORA_EMBEDDING_MODEL','SHOPORA_EMBEDDING_CACHE','HF_HUB_DISABLE_TELEMETRY',
+                'PLAYWRIGHT_BROWSERS_PATH','SSL_CERT_FILE','SSL_CERT_DIR','PROMPTFOO_DISABLE_TELEMETRY',
+                'PROMPTFOO_DISABLE_UPDATE'}
+    if total:
+        child_keys.update(('GROQ_API_KEY','GEMINI_API_KEY'))
+    child_env={key:os.environ[key] for key in child_keys if key in os.environ}
+    stopped=Event()
+    def heartbeat():
+        while not stopped.wait(25):
+            try:
+                with engine.begin() as c:
+                    matches=c.execute(text("UPDATE evaluation_jobs SET heartbeat=:now WHERE id=:id "
+                                           "AND state='running' AND claim_id=:claim"),
+                                      {'now':time.time(),'id':job['id'],'claim':claim_id}).rowcount
+                    if not matches:
+                        return
+            except Exception:
+                # Keep the original deadline and claim fence when the database is briefly unreachable.
+                print('Unable to update evaluation heartbeat.',file=sys.stderr)
+    pulse=Thread(target=heartbeat,daemon=True)
+    pulse.start()
     try:
         proc = subprocess.run([sys.executable, __file__, '--child'], input=json.dumps(dict(job)),
                               text=True, capture_output=True, timeout=TIMEOUT_SECONDS,
-                              env=dict(os.environ, DEEPEVAL_TELEMETRY_OPT_OUT='YES', RAGAS_DO_NOT_TRACK='true',
+                              env=dict(child_env, DEEPEVAL_TELEMETRY_OPT_OUT='YES', RAGAS_DO_NOT_TRACK='true',
                                        GEMINI_DAILY_REQUEST_BUDGET=str(max(total, 1))))
         result = json.loads(proc.stdout) if proc.returncode == 0 else None
-        error = 'Evaluator process failed. Inspect the workstation dependencies and memory limits.'
+        error = 'Evaluator process failed. Check runner dependencies and memory limits.'
     except subprocess.TimeoutExpired:
         result = None
         error = 'Evaluator exceeded the worker deadline.'
     except (OSError, ValueError):
         result = None
         error = 'Evaluator could not produce a valid report.'
+    finally:
+        stopped.set()
+        pulse.join(timeout=2)
     with engine.begin() as c:
         status = c.execute(text("SELECT state,claim_id FROM evaluation_jobs WHERE id=:id FOR UPDATE"),
                            {'id':job['id']}).one()
@@ -269,12 +300,13 @@ def work(engine, job_id=None, verify_interruption=False):
             report = c.execute(text('INSERT INTO qa(results) VALUES(:result) RETURNING id'),
                                {'result':json.dumps(result, allow_nan=False)}).scalar_one()
             invalid = {'unsupported','provider_error','execution_error'}
-            final = 'failed' if all(check['status'] in invalid for check in result['checks']) else 'completed'
-            c.execute(text('UPDATE evaluation_jobs SET state=:state,run_id=:report WHERE id=:id'),
-                      {'state':final,'report':report,'id':job['id']})
+            final = 'failed' if all(check.get('status') in invalid for check in result['checks']) else 'completed'
+            c.execute(text('UPDATE evaluation_jobs SET state=:state,run_id=:report,finished=:finished,error=:error WHERE id=:id'),
+                      {'state':final,'report':report,'id':job['id'],'finished':time.time(),
+                       'error':'All cases encountered framework or provider errors' if final=='failed' else None})
         else:
-            c.execute(text("UPDATE evaluation_jobs SET state='failed',error=:error WHERE id=:id"),
-                      {'id':job['id'],'error':error})
+            c.execute(text("UPDATE evaluation_jobs SET state='failed',error=:error,finished=:finished WHERE id=:id"),
+                      {'id':job['id'],'error':error,'finished':time.time()})
     return True
 
 

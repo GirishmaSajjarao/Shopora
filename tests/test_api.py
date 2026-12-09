@@ -611,3 +611,24 @@ def test_v22_product_alerts_fire_once_and_anonymization_requires_consent():
     assert c.post(route,headers=admin,json=confirmation).json()=={'status':'completed'}
     assert c.get('/api/account',headers=owner).status_code==401
     assert c.post(route,headers=admin,json=confirmation).status_code==409
+
+
+def test_quality_lab_cloud_fixed_suite_authorization(monkeypatch):
+    import main
+    login={'email':'admin@shopora.local','password':'ShoporaDemo123!'}
+    admin={'Authorization':'Bearer '+c.post('/api/login',json=login).json()['token']}
+    monkeypatch.setenv('SHOPORA_EVAL_CLOUD','1')
+    monkeypatch.setattr(main,'LIMITED_EVAL',True)
+    modes=c.get('/api/admin/qa/capabilities',headers=admin).json()['execution_by_suite']
+    assert modes['smoke']==modes['api']=='direct'
+    for suite in ('promptfoo-offline','browser','pytest','deepeval','ragas'):
+        assert modes[suite]=='github_actions'
+    endpoint='/api/admin/qa/evaluations'
+    assert c.post(endpoint,json={'framework':'pytest'}).status_code==401
+    assert c.post(endpoint,headers=admin,json={'framework':'pytest','limit':2}).status_code==422
+    assert c.post(endpoint,headers=admin,json={'framework':'promptfoo'}).status_code==409
+    job=c.post(endpoint,headers=admin,json={'framework':'pytest'})
+    assert job.status_code==200 and job.json()['execution']=='github_actions'
+    assert c.post(endpoint,headers=admin,json={'framework':'browser'}).status_code==409
+    with main.db() as conn:
+        main.run(conn,"UPDATE evaluation_jobs SET state='failed' WHERE id=:id",id=job.json()['id'])

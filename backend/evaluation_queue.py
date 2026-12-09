@@ -48,12 +48,30 @@ EMBEDDING_METRICS = {'answer_relevancy', 'answer_correctness', 'semantic_similar
 DETERMINISTIC_METRICS = {'tool_correctness', 'tool_call_accuracy'}
 CASES = json.loads(Path(__file__).with_name('evaluation_cases.json').read_text(encoding='utf-8'))
 DATASETS = ('catalogue', 'safety', 'refunds')
+ISOLATED_SUITES = ('promptfoo-offline', 'promptfoo', 'browser', 'pytest')
+OFFLINE_SUITES = {'promptfoo-offline', 'browser', 'pytest'}
+
+
+def availability(m):
+    local_missing = m.LIMITED_EVAL
+    cloud = execution_mode()=='github_actions'
+    paths = {}
+    for name in ('smoke', 'api', 'llm', *ISOLATED_SUITES, *METRICS):
+        if name in METRICS and (cloud or local_missing):
+            paths[name] = execution_mode()
+        elif name in ISOLATED_SUITES and local_missing:
+            paths[name] = 'github_actions' if cloud else 'unavailable'
+        else:
+            paths[name] = 'direct'
+        if m.MOCK and name in ('llm','promptfoo'):
+            paths[name] = 'unavailable'
+    return paths
 
 
 class EvaluationRequest(BaseModel):
-    framework: Literal['deepeval', 'ragas']
-    metric: str = Field(max_length=40)
-    dataset: Literal['catalogue', 'safety', 'refunds']
+    framework: Literal['deepeval', 'ragas', 'promptfoo-offline', 'promptfoo', 'browser', 'pytest']
+    metric: str = Field(default='suite',max_length=40)
+    dataset: Literal['catalogue', 'safety', 'refunds', 'suite'] = 'suite'
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=1, ge=1, le=3)
     case_ids: list[Annotated[str, Field(pattern=r'^EV-\d{2}$')]] = Field(default_factory=list, max_length=3)
@@ -61,7 +79,7 @@ class EvaluationRequest(BaseModel):
 
 def expire(c):
     c.execute(text("UPDATE evaluation_jobs SET state=CASE WHEN attempts<2 THEN 'queued' ELSE 'failed' END,"
-                   "claim_id=NULL,error='Previous worker lease expired' "
+                   "claim_id=NULL,finished=CASE WHEN attempts>=2 THEN :now ELSE NULL END,error='Previous worker lease expired' "
                    "WHERE state='running' AND expires<:now"), {'now': time.time()})
 
 
@@ -97,6 +115,9 @@ def install(m):
             c.execute(text('ALTER TABLE evaluation_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0'))
         if 'claim_id' not in columns:
             c.execute(text('ALTER TABLE evaluation_jobs ADD COLUMN claim_id TEXT'))
+        for column,kind in [('started','DOUBLE PRECISION'),('finished','DOUBLE PRECISION'),('execution_id','TEXT'),('heartbeat','DOUBLE PRECISION')]:
+            if column not in columns:
+                c.execute(text(f'ALTER TABLE evaluation_jobs ADD COLUMN {column} {kind}'))
         c.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS evaluation_one_active
             ON evaluation_jobs ((1)) WHERE state IN ('queued','running')"""))
         c.execute(text("""CREATE TABLE IF NOT EXISTS evaluation_budget(
@@ -106,7 +127,7 @@ def install(m):
     def evaluations(u=Depends(m.admin)):
         with m.db() as c:
             expire(c)
-            jobs = m.rows(c, 'SELECT id,state,framework,metric,dataset,provider,model,created,run_id,error,attempts '
+            jobs = m.rows(c, 'SELECT id,state,framework,metric,dataset,provider,model,created,run_id,error,attempts,started,finished,execution_id,heartbeat '
                              'FROM evaluation_jobs ORDER BY created DESC LIMIT 20')
         frameworks = {
             framework: {'version': VERSIONS[framework], 'metrics': [
@@ -118,25 +139,35 @@ def install(m):
         }
         return {'frameworks': frameworks, 'jobs': jobs, 'execution': execution_mode(),
                 'provider': provider_name(), 'model': model_name(),
+                'dispatch_configured': bool(os.getenv('SHOPORA_EVAL_DISPATCH_TOKEN')),
                 'datasets': {d: sum(case['dataset']==d for case in CASES) for d in DATASETS}}
 
     @m.app.post('/api/admin/qa/evaluations')
     def queue(request: EvaluationRequest, tasks:BackgroundTasks, u=Depends(m.admin)):
-        if request.metric not in METRICS[request.framework]:
-            raise HTTPException(422, 'Unsupported framework metric')
-        if request.metric in REFUND_METRICS and request.dataset != 'refunds':
-            raise HTTPException(422, 'This metric requires the returns and refunds dataset')
-        if m.MOCK and request.metric not in DETERMINISTIC_METRICS:
-            raise HTTPException(409, 'Live AI mode is required')
-        cases = [case for case in CASES if case['dataset'] == request.dataset]
-        if request.case_ids:
-            selected = [case['id'] for case in cases if case['id'] in request.case_ids]
-            if len(selected) != len(request.case_ids):
-                raise HTTPException(422, 'Case IDs must be unique and belong to the selected dataset')
+        if request.framework in ISOLATED_SUITES:
+            if execution_mode()!='github_actions':
+                raise HTTPException(503,'This remote suite requires the configured GitHub worker')
+            if request.metric!='suite' or request.dataset!='suite' or request.case_ids or request.offset or request.limit!=1:
+                raise HTTPException(422,'This suite runs only its fixed bundled cases')
+            if m.MOCK and request.framework not in OFFLINE_SUITES:
+                raise HTTPException(409,'Live AI mode is required')
+            selected=[]
         else:
-            selected = [case['id'] for case in cases[request.offset:request.offset+request.limit]]
-        if not selected:
-            raise HTTPException(422, 'No cases in the requested batch')
+            if request.metric not in METRICS[request.framework]:
+                raise HTTPException(422, 'Unsupported framework metric')
+            if request.metric in REFUND_METRICS and request.dataset != 'refunds':
+                raise HTTPException(422, 'This metric requires the returns and refunds dataset')
+            if m.MOCK and request.metric not in DETERMINISTIC_METRICS:
+                raise HTTPException(409, 'Live AI mode is required')
+            cases = [case for case in CASES if case['dataset'] == request.dataset]
+            if request.case_ids:
+                selected = [case['id'] for case in cases if case['id'] in request.case_ids]
+                if len(selected) != len(request.case_ids):
+                    raise HTTPException(422, 'Case IDs must be unique and belong to the selected dataset')
+            else:
+                selected = [case['id'] for case in cases[request.offset:request.offset+request.limit]]
+            if not selected:
+                raise HTTPException(422, 'No cases in the requested batch')
         values = {'id': uuid.uuid4().hex, 'framework': request.framework, 'metric': request.metric,
                   'dataset': request.dataset, 'cases': json.dumps(selected), 'provider': provider_name(),
                   'model': model_name(), 'created': time.time()}

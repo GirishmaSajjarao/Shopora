@@ -617,7 +617,7 @@ def qa(u=Depends(admin)):
         try: passed=bool(fn())
         except Exception:passed=False
         checks.append({'name':name,'passed':passed})
-    result={'checks':checks,'duration_ms':round((time.monotonic()-start)*1000),'type':'backend smoke checks; not LLM evaluation'}
+    result={'checks':checks,'duration_ms':round((time.monotonic()-start)*1000),'type':'backend smoke checks; not LLM evaluation','suite':'smoke','execution':'direct'}
     with db() as c:run(c,'INSERT INTO qa(results) VALUES(:r)',r=json.dumps(result))
     return result
 def denied(fn):

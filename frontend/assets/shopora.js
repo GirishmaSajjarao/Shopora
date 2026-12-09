@@ -941,7 +941,53 @@ function reportRows(record,keyword,status,sort) {
     <td>${test.latency_ms??'—'}${test.tokens!=null?`<br><small>${esc(test.tokens)} tokens</small>`:''}</td><td><details><summary>View details</summary><p><b>Expected</b><br>${esc(test.expected||'—')}</p><p><b>Actual</b><br>${esc(test.actual||'—')}</p>${test.reason?`<p><b>Reason</b><br>${esc(test.reason)}</p>`:''}
     <button class="secondary copy-actual" type="button" data-actual="${esc(test.actual||'')}">Copy response</button></details></td></tr>`).join('');
 }
-let qaReportPage=0;
+let qaReportPage=0,remoteQueueTimer,remoteQueueActive=false;
+function workerQueueRows(jobs,records){
+    const date=value=>value?new Date(value*1000).toLocaleString():'?';
+    return jobs.map(job=>{
+        const index=records.findIndex(record=>record.run.id===job.run_id);
+        return `<article><p><strong>${esc(job.framework)} ? ${esc(statusText(job.state))}</strong> ? ${esc(job.metric)}${job.error?' ? '+esc(job.error):''}</p>
+          <p><code>${esc(job.id)}</code> ? Submitted ${esc(date(job.created))} ? Started ${esc(date(job.started))} ? Completed ${esc(date(job.finished))} ? Attempts ${job.attempts}${job.state==='running'&&job.heartbeat?' ? Worker heartbeat '+esc(date(job.heartbeat)):''}</p>
+          ${/^\d+$/.test(job.execution_id)?`<a href="https://github.com/GirishmaSajjarao/Shopora/actions/runs/${job.execution_id}">GitHub workflow</a>`:''}
+          ${index>=0?`<button class="secondary" onclick="openQaReport(${job.run_id},${Math.floor(index/10)})">View report</button>`:''}</article>`;
+    }).join('')||'<p>No worker jobs yet.</p>';
+}
+async function pollWorkerQueue(records){
+    clearTimeout(remoteQueueTimer);
+    const container=$('remoteJobStatus');
+    if(!container)return;
+    try{
+        const {jobs}=await api('admin/qa/evaluations');
+        if(!container.isConnected)return;
+        container.innerHTML=workerQueueRows(jobs,records);
+        const active=jobs.some(job=>['queued','running'].includes(job.state));
+        if(remoteQueueActive&&!active){remoteQueueActive=false;await qaPage();return;}
+        remoteQueueActive=active;
+        if(active)remoteQueueTimer=setTimeout(()=>pollWorkerQueue(records),5000);
+    }catch(error){
+        if(error.name!=='AbortError'&&container.isConnected)container.textContent=error.message;
+    }
+}
+const queueSuite=act(async(button,suite)=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    try{
+        let payload={framework:suite};
+        if(suite==='deepeval'||suite==='ragas'){
+            if($('workerFramework').value!==suite){
+                $('workerFramework').value=suite;
+                $('workerFramework').dispatchEvent(new Event('change'));
+            }
+            if(!$('workerEvaluation').reportValidity())return;
+            payload={...payload,metric:$('workerMetric').value,dataset:$('workerDataset').value,
+                     offset:Number($('workerOffset').value)-1,limit:Number($('workerLimit').value)};
+        }
+        if(['deepeval','ragas','promptfoo'].includes(suite)&&!confirm('Queue '+suite+'? Some evaluations use live provider quota.'))return;
+        const result=await api('admin/qa/evaluations','POST',payload);
+        $('notice').textContent='Queued evaluation '+result.id;
+        await qaPage();
+    }finally{if(button.isConnected)button.disabled=false;}
+});
 function changeReportPage(delta){qaReportPage+=delta;qaPage().then(()=>$('evaluation-history')?.scrollIntoView());}
 async function openQaReport(id,page){
     if(qaReportPage!==page){qaReportPage=page;await qaPage();}
@@ -971,7 +1017,8 @@ const qaPage=act(async()=>{
     </div>
     <p><strong>${counts.provider_error||0}</strong> provider errors · <strong>${counts.execution_error||0}</strong> framework execution errors</p>
     <section class="card"><h2>DeepEval and Ragas</h2>
-    <p>Local evaluation worker ? ${esc(evaluations.provider)} ? ${esc(evaluations.model)}</p>
+    <p>${evaluations.execution==='github_actions'?'GitHub Actions worker':'Local evaluation worker'} ? ${esc(evaluations.provider)} ? ${esc(evaluations.model)}</p>
+    <p>${evaluations.execution==='github_actions'?(evaluations.dispatch_configured?'Dispatch is attempted on submission. Hourly pickup is the fallback.':'Jobs are picked up by the hourly schedule. GitHub may delay scheduled runs.'):'Start the optional local worker to process queued evaluations.'}</p>
     <form class="qa-batch" id="workerEvaluation">
         <label>Framework <select id="workerFramework">${Object.entries(evaluations.frameworks).map(([key,value])=>`<option value="${esc(key)}">${esc(key==='deepeval'?'DeepEval':'Ragas')} ${esc(value.version)}</option>`).join('')}</select></label>
         <label>Dataset <select id="workerDataset">${Object.entries(evaluations.datasets).map(([key,value])=>`<option value="${esc(key)}">${esc(key)} (${value} cases)</option>`).join('')}</select></label>
@@ -980,22 +1027,24 @@ const qaPage=act(async()=>{
         <label>Cases <input id="workerLimit" type="number" min="1" max="3" value="1" required></label>
         <button>Queue evaluation</button><button class="secondary" type="button" onclick="qaPage()">Refresh</button>
     </form><p id="workerMetricDefinition"></p>
-    ${evaluations.jobs.map(job=>`<p><strong>${esc(job.framework)} ? ${esc(job.metric)}</strong> ? ${esc(job.dataset)} ? ${esc(job.state)}
-        ${job.error?' ? '+esc(job.error):''}
-        ${job.run_id&&records.some(record=>record.run.id===job.run_id)?`<button class="secondary" onclick="openQaReport(${job.run_id},${Math.floor(records.findIndex(record=>record.run.id===job.run_id)/10)})">View report</button>`:''}</p>`).join('')||'<p>No worker jobs yet.</p>'}
     </section>
     <h2>Evaluation suites</h2><div class="suite-grid">
     ${qaSuites.map(([key,name,description,label,match])=>{
-        const unavailable=capabilities.unavailable_suites.includes(key);
+        const execution=capabilities.execution_by_suite?.[key]||'unavailable';
+        const unavailable=execution==='unavailable';
+        const worker=execution==='github_actions'||execution==='local_worker';
+        const location={direct:'Direct execution',github_actions:'Cloud execution',local_worker:'Local worker',unavailable:'Unavailable'}[execution];
         const found=records.find(record=>record.data.suite?record.data.suite===key:fold(record.data.type).includes(match));
         const cases=found?.data.checks||[];
         return `<section class="card"><h3>${esc(name)}</h3><p>${esc(description)}</p>
         ${found?`<small>Latest ${esc(found.run.created)} · ${percent(cases.filter(t=>t.passed).length,cases.length)} passed</small>`:'<small>No recorded execution</small>'}
         ${key==='llm'?'<div class="qa-batch"><label>Batch size <select id="llmLimit"><option>5</option><option>10</option><option>15</option><option>30</option></select></label><label>Start at <input id="llmStart" type="number" min="1" max="30" value="1"></label></div>':''}
-        ${unavailable?'<small>Requires the full evaluation image.</small>':''}
-        <div class="suite-actions"><button ${unavailable?'disabled ':''}${key==='smoke'?'id="run" onclick="runQA()"':`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
+        <small>${esc(location)}</small>
+        <div class="suite-actions"><button ${unavailable?'disabled ':''}${key==='smoke'?'id="run" onclick="runQA()"':worker?`onclick="queueSuite(this,'${key}')"`:`onclick="startSuite('${key}')"`}>${esc(label)}</button>${found?`<button class="secondary" onclick="openQaReport(${found.run.id},${Math.floor(records.indexOf(found)/10)})">View results</button>`:''}</div></section>`;
     }).join('')}</div>
-    <div class="sectionhead"><h2>Execution progress</h2><button class="secondary" onclick="refreshJobs()">Refresh progress</button></div><div class="card" id="jobstatus" aria-live="polite"></div>
+    <div class="sectionhead"><h2>Evaluation queue</h2><button class="secondary" onclick="qaPage()">Refresh progress</button></div>
+    <section class="card"><h3>Worker jobs</h3><div id="remoteJobStatus" aria-live="polite">${workerQueueRows(evaluations.jobs,records)}</div>
+    <h3>Direct jobs</h3><div id="jobstatus" aria-live="polite"></div></section>
     <h2>Recent pass rates</h2><div class="card order-chart">${records.slice(0,8).map(({run,data})=>{const total=data.checks.length,passed=data.checks.filter(t=>t.passed).length,scores=data.checks.map(t=>t.score).filter(Number.isFinite),mean=scores.length?scores.reduce((sum,score)=>sum+score,0)/scores.length:null;return `<div><span>#${run.id} · ${esc(data.type)}</span><meter aria-label="Run ${run.id} pass rate" min="0" max="${total||1}" value="${passed}"></meter><strong>${percent(passed,total)}${mean===null?'':` · mean ${mean.toFixed(2)}`}</strong></div>`;}).join('')||'<p>No completed evaluations.</p>'}</div>
     <h2 id="evaluation-history">Evaluation history</h2><div class="qa-result-tools"><label>Search results <input id="qaKeyword" type="search"></label><label>Outcome <select id="qaStatus"><option value="">All results</option>${['passed','failed','provider_error','execution_error','unsupported','skipped','cancelled'].map(x=>`<option value="${x}">${esc(statusText(x))}</option>`).join('')}</select></label><label>Sort <select id="qaSort"><option value="">Test order</option><option value="latency">Longest latency</option><option value="score">Highest score</option></select></label></div>
     ${pageCount>1?`<nav class="pagination" aria-label="Report pages"><button class="secondary" onclick="changeReportPage(-1)" ${qaReportPage===0?'disabled':''}>Previous reports</button><span>Page ${qaReportPage+1} / ${pageCount}</span><button class="secondary" onclick="changeReportPage(1)" ${qaReportPage===pageCount-1?'disabled':''}>Next reports</button></nav>`:''}
@@ -1016,12 +1065,12 @@ const qaPage=act(async()=>{
     $('workerFramework').addEventListener('change',updateWorkerMetric);
     $('workerDataset').addEventListener('change',updateWorkerMetric);
     $('workerMetric').addEventListener('change',updateWorkerDefinition);
-    $('workerEvaluation').addEventListener('submit',act(async event=>{
+    $('workerEvaluation').addEventListener('submit',event=>{
         event.preventDefault();
-        await api('admin/qa/evaluations','POST',{framework:$('workerFramework').value,metric:$('workerMetric').value,
-            dataset:$('workerDataset').value,offset:Number($('workerOffset').value)-1,limit:Number($('workerLimit').value)});
-        await qaPage();
-    }));
+        queueSuite(event.submitter,$('workerFramework').value);
+    });
+    remoteQueueActive=evaluations.jobs.some(job=>['queued','running'].includes(job.state));
+    if(remoteQueueActive)pollWorkerQueue(records);
     updateWorkerMetric();
     function refreshRows(){
         for(const record of activeResults){
