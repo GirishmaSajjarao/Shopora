@@ -299,7 +299,7 @@ def work(engine, job_id=None, verify_interruption=False):
             result['attempt']=job['attempts']+1
             report = c.execute(text('INSERT INTO qa(results) VALUES(:result) RETURNING id'),
                                {'result':json.dumps(result, allow_nan=False)}).scalar_one()
-            invalid = {'unsupported','provider_error','execution_error'}
+            invalid = {'unsupported','provider_error','execution_error','skipped'}
             final = 'failed' if all(check.get('status') in invalid for check in result['checks']) else 'completed'
             c.execute(text('UPDATE evaluation_jobs SET state=:state,run_id=:report,finished=:finished,error=:error WHERE id=:id'),
                       {'state':final,'report':report,'id':job['id'],'finished':time.time(),

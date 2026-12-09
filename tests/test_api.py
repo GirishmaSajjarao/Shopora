@@ -648,3 +648,22 @@ def test_worker_suite_export_with_optional_model_metadata():
     for fmt,magic in [('pdf',b'%PDF'),('xlsx',b'PK'),('csv',bytes.fromhex('efbbbf')),('json',b'{')]:
         response=c.get(f'/api/admin/qa/{rid}/export/{fmt}',headers=admin)
         assert response.status_code==200 and response.content.startswith(magic)
+
+
+def test_live_promptfoo_adapter_accepts_configured_groq(monkeypatch):
+    import main
+    import evaluation_v6
+
+    monkeypatch.setenv('SHOPORA_AI_PROVIDER','groq')
+    monkeypatch.setattr(main,'chat_with_context',lambda *_args,**_kwargs: (
+        {'mode':'groq','answer':'The fixture price is 45999 INR.'}, []))
+    observed=[]
+    def grade(answer,expected,rule):
+        observed.append((answer,expected,rule))
+        return 1.0,'Synthetic CLI boundary stub',True
+    monkeypatch.setattr(evaluation_v6,'promptfoo',grade)
+    monkeypatch.setattr(evaluation_v6.shutil,'which',lambda _: 'synthetic-executable')
+    case=('PF-01','Price?', '45999','customer','price')
+    result=evaluation_v6.run_case(main,'promptfoo',case,{'id':1})
+    assert observed==[('The fixture price is 45999 INR.','45999','price')]
+    assert result['status']=='passed'

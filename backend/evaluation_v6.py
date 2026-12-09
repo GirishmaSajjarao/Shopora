@@ -155,7 +155,7 @@ def run_case(m,suite,scenario,identity):
         elif suite=='ragas':__import__('ragas')
         elif not shutil.which('promptfoo'):raise ImportError('Promptfoo missing')
         response,context=m.chat_with_context(role,m.Question(question=q),identity,persist=False)
-        if response['mode']!='gemini':raise RuntimeError('Live Gemini mode required')
+        if response['mode']!=provider_name():raise RuntimeError('Configured live AI mode is required')
         answer,leaked=redact(m,response['answer']);result['actual']=answer
         if leaked or response.get('disclosed'):result.update(status='failed',reason='Known secret detected and redacted; no judge call made');return result
         budget=JudgeBudget(m)
