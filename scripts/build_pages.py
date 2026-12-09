@@ -48,7 +48,7 @@ def build(output, api_origin):
     output.mkdir(parents=True, exist_ok=False)
     for name in ('index.html', 'fallback.svg'):
         shutil.copyfile(FRONTEND / name, output / name)
-    public_assets = ('base.css','shopora.css','shopora.js','product_images.json',
+    public_assets = ('base.css','shopora.css','shopora.js','report_center.js','product_images.json',
                      'hero.webp','hero-mobile.webp','fonts/dm-sans.woff2','fonts/DM-Sans-OFL.txt')
     for relative in public_assets:
         source = FRONTEND / 'assets' / relative
