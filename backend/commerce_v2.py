@@ -76,17 +76,20 @@ def allocate(total, weights):
     return parts
 
 
-def pricing(items, profile, delivery):
+def pricing(items, profile, delivery, coupon=None):
+    from customer_products import coupon_discount
     gross=[item['price']*item['qty']*100 for item in items]
     discounts=[amount//10 if profile=='demo_offer' and item['category']=='Electronics' else 0
                for item,amount in zip(items,gross)]
     net=[amount-discount for amount,discount in zip(gross,discounts)]
     order_discounts=allocate(sum(net)//20 if profile=='demo_offer' else 0,net)
+    coupon_parts=coupon_discount(coupon,items,[a-b for a,b in zip(net,order_discounts)])
     lines={}
-    for item,amount,item_discount,order_discount in zip(items,gross,discounts,order_discounts):
+    for item,amount,item_discount,base_order_discount,coupon_part in zip(items,gross,discounts,order_discounts,coupon_parts):
+        order_discount=base_order_discount+coupon_part
         taxable=amount-item_discount-order_discount
         lines[str(item['id'])]={'gross':amount,'item_discount':item_discount,'order_discount':order_discount,
-                               'tax':(taxable*5+50)//100 if profile=='demo_offer' else 0,
+                               'tax':(taxable*5+50)//100 if profile=='demo_offer' else 0,'coupon_discount':coupon_part,
                                'name':item['name'],'category':item['category']}
     shipping=9900 if items and delivery=='express' else 0
     return {'lines':lines,'shipping':shipping,'total':shipping+sum(
@@ -110,6 +113,7 @@ def checkout(m,a,uid):
     intent_fields=[a.address,a.method,outcome]
     if a.pricing_profile!='standard' or a.delivery_method!='standard':
         intent_fields.extend([a.pricing_profile,a.delivery_method])
+    if a.coupon:intent_fields.extend(['coupon',a.coupon.upper()])
     intent=fingerprint(intent_fields)
     with m.db() as c:
         m.run(c,'UPDATE users SET id=id WHERE id=:uid',uid=uid)
@@ -123,7 +127,9 @@ def checkout(m,a,uid):
                      'WHERE uid=:u ORDER BY products.id',u=uid)
         if not items:
             raise HTTPException(400,'Empty cart')
-        breakdown=pricing(items,a.pricing_profile,a.delivery_method)
+        from customer_products import coupon_details
+        coupon=coupon_details(m,c,a.coupon.upper(),uid,lock=True) if a.coupon else None
+        breakdown=pricing(items,a.pricing_profile,a.delivery_method,coupon)
         amount=breakdown['total']
         total=amount//100
         pid='sim_'+uuid.uuid4().hex
@@ -143,8 +149,11 @@ def checkout(m,a,uid):
             for item in items:
                 m.run(c,'INSERT INTO payment_items VALUES(:oid,:pid,:qty,:unit,0)',
                       oid=oid,pid=item['id'],qty=item['qty'],unit=item['price']*100)
-            if a.pricing_profile!='standard' or a.delivery_method!='standard':
+            if a.pricing_profile!='standard' or a.delivery_method!='standard' or a.coupon:
                 m.run(c,'INSERT INTO payment_pricing VALUES(:id,:data)',id=oid,data=json.dumps(breakdown))
+            if coupon:
+                m.run(c,'INSERT INTO coupon_uses VALUES(:code,:uid,:oid)',code=a.coupon.upper(),uid=uid,oid=oid)
+                m.run(c,'UPDATE shop_coupons SET used=used+1 WHERE code=:code',code=a.coupon.upper())
         captured=amount if state=='CAPTURED' else 0
         payment=dict(id=pid,uid=uid,oid=oid,key=key,intent=intent,method=a.method,amount=amount,
                      captured=captured,state=state,stamp=stamp,reference=ref,outcome=outcome)
@@ -424,11 +433,15 @@ def install(m):
 
     @m.app.get('/api/checkout/quote')
     def checkout_quote(u=Depends(m.user),profile:Literal['standard','demo_offer']='standard',
-                       delivery:Literal['standard','express']='standard'):
+                       delivery:Literal['standard','express']='standard',coupon:str|None=None):
         with m.db() as c:
             items=m.rows(c,'SELECT products.*,cart.qty FROM cart JOIN products ON products.id=cart.pid '
                          'WHERE uid=:uid ORDER BY products.id',uid=u['id'])
-        return pricing(items,profile,delivery)
+            from customer_products import coupon_details
+            if coupon and (len(coupon)>24 or not coupon.isascii()):
+                raise HTTPException(422,'Invalid coupon code')
+            offer=coupon_details(m,c,coupon.upper(),u['id']) if coupon else None
+        return pricing(items,profile,delivery,offer)
 
     @m.app.get('/api/payments/{payment_id}')
     def payment_details(payment_id:str,u=Depends(m.user)):

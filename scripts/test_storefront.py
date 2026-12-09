@@ -51,7 +51,7 @@ def verify_storefront(api, otp, output, base):
         return page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path='/usr/bin/chromium',headless=True,
+        browser = playwright.chromium.launch(executable_path=os.getenv('SHOPORA_TEST_CHROMIUM','/usr/bin/chromium'),headless=True,
             args=['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server'])
         page = browser.new_page(viewport={'width': 1440, 'height': 950}, accept_downloads=True)
         observe(page)
@@ -187,6 +187,66 @@ def verify_storefront(api, otp, output, base):
         page.get_by_role('button',name='Clear Conversation').click()
         expect(page.get_by_role('button',name='Copy response')).to_have_count(0)
         page.get_by_role('button',name='Close assistant').click()
+        open_profile(page)
+        page.get_by_role('button',name='My profile',exact=True).click()
+        expect(page.get_by_role('heading',name='Personal information')).to_be_visible()
+        page.get_by_label('Full name').fill('Synthetic browser profile')
+        page.get_by_role('button',name='Save profile').click()
+        expect(page.get_by_label('Full name')).to_have_value('Synthetic browser profile')
+        page.get_by_role('button',name='Saved addresses').click()
+        page.get_by_label('Street address').fill('41 Browser Acceptance Road')
+        page.get_by_label('City').fill('Synthetic City')
+        page.get_by_label('Postal code').fill('123456')
+        page.get_by_role('button',name='Add address').click()
+        expect(page.get_by_text('Home ? Synthetic City ? Default')).to_be_visible()
+        page.get_by_role('button',name='Notifications',exact=True).click()
+        expect(page.get_by_role('heading',name='Notifications')).to_be_visible()
+        page.get_by_role('button',name='Mark all as read').click()
+        expect(page.get_by_text('0 unread',exact=True)).to_be_visible()
+        page.get_by_label('Account navigation').get_by_role('button',name='My orders',exact=True).click()
+        page.get_by_text('Order details',exact=True).first.click()
+        with page.expect_download() as receipt:
+            page.get_by_role('button',name='Download PDF receipt').first.click()
+        assert receipt.value.suggested_filename.endswith('.pdf')
+        another=page.context.new_page()
+        observe(another)
+        another.goto(base,wait_until='domcontentloaded')
+        assert not another.evaluate('Boolean(sessionStorage.token)')
+        page.get_by_role('button',name='AI assistant').click()
+        expect(page.get_by_role('button',name='Send',exact=True)).to_be_enabled()
+        held=[]
+        pattern=base+'/api/chat/customer'
+        page.route(pattern,lambda route:held.append(route))
+        page.locator('#question').fill('Synthetic delayed turn')
+        page.get_by_role('button',name='Send',exact=True).click()
+        expect(page.locator('#chatStatus')).to_contain_text('preparing')
+        for _ in range(20):
+            if held:break
+            page.wait_for_timeout(50)
+        assert held
+        open_profile(page)
+        page.get_by_role('button',name='Sign out',exact=True).click()
+        expect(page.locator('#chat')).to_be_hidden()
+        expect(page.locator('#chatlog')).to_have_count(0)
+        try:
+            held[0].fulfill(json={'answer':'This delayed content must never render','products':[]})
+        except Exception as error:
+            assert 'Invalid' in str(error) or 'closed' in str(error) or 'Failed to fulfill' in str(error),str(error)
+        page.unroute(pattern)
+        another.close()
+        open_profile(page)
+        fill_account(page,customer)
+        page.get_by_role('button',name='Sign in',exact=True).click()
+        expect(page.get_by_role('heading',name='Find your next favourite.')).to_be_visible()
+        page.get_by_role('button',name='AI assistant').click()
+        expect(page.locator('#chatlog')).not_to_contain_text('This delayed content must never render')
+        page.reload(wait_until='domcontentloaded')
+        expect(page.locator('#chat')).to_be_hidden()
+        page.get_by_role('button',name='AI assistant').click()
+        expect(page.locator('#chatlog')).not_to_contain_text('Synthetic delayed turn')
+        page.get_by_role('button',name='Close assistant').click()
+
+
 
         token=page.evaluate('sessionStorage.token')
         assert api.get('/api/admin/overview',headers={'Authorization':'Bearer '+token}).status_code==403
@@ -241,6 +301,12 @@ def verify_storefront(api, otp, output, base):
 
 
 class StaticHandler(SimpleHTTPRequestHandler):
+    def copyfile(self, source, outputfile):
+        try:
+            super().copyfile(source, outputfile)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+
     def log_message(self, format, *args):
         pass
 
@@ -272,11 +338,13 @@ def main():
         import main as application
         otp={}
         application.send_code=lambda email,code:otp.__setitem__(email,code)
-        output=Path('/tmp/shopora-ui-screenshots')
+        output=Path(os.getenv('SHOPORA_TEST_SCREENSHOTS','/tmp/shopora-ui-screenshots'))
         output.mkdir(exist_ok=True)
-        with storefront_url(args.static_dir) as base, TestClient(application.app) as api:
-            verify_storefront(api,otp,output,base)
-        application.engine.dispose()
+        try:
+            with storefront_url(args.static_dir) as base, TestClient(application.app) as api:
+                verify_storefront(api,otp,output,base)
+        finally:
+            application.engine.dispose()
 
 
 if __name__ == '__main__':

@@ -105,7 +105,7 @@ def install(m):
                     for role, (email, _) in identities.items():
                         r=m.run(c,'INSERT INTO users(email,password,role,verified) VALUES(:e,:p,:r,1) RETURNING id',e=email,p=hashed_passwords[role],r=role)
                         uid=r.scalar_one(); ids.append(uid)
-                        headers[role]={'Authorization':'Bearer '+m.session_token(uid, timedelta(hours=2))}
+                        headers[role]={'Authorization':'Bearer '+m.session_token(uid, timedelta(hours=2), c)}
             if suite == 'promptfoo-offline':
                 for name, answer, expected, rule, expected_grade in scenarios:
                     check_cancellation()
@@ -184,7 +184,7 @@ def install(m):
             with m.db() as c:
                 for uid in ids:
                     
-                    for table in ('messages','cart','wishlist'):m.run(c,f'DELETE FROM {table} WHERE uid=:u',u=uid)
+                    for table in ('messages','cart','wishlist','wishlist_prices','account_sessions','account_security_events','account_revocations'):m.run(c,f'DELETE FROM {table} WHERE uid=:u',u=uid)
                     m.run(c,'DELETE FROM users WHERE id=:u',u=uid)
     unavailable = ('browser', 'pytest', 'promptfoo', 'promptfoo-offline', 'deepeval', 'ragas') if m.LIMITED_EVAL else ()
 

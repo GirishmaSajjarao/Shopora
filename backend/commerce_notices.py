@@ -9,6 +9,7 @@ from html import escape
 from fastapi import BackgroundTasks, Depends
 
 TITLES = {
+    'price_drop':'Price drop alert','back_in_stock':'Back in stock',
     'payment':'Payment confirmation', 'requested':'Refund request received',
     'information':'Additional information required', 'approved':'Refund approved',
     'rejected':'Refund rejected', 'completed':'Simulated refund complete',
@@ -18,11 +19,19 @@ TITLES = {
 }
 
 
+def in_app(m,c,uid,entity,stage,title,oid=None):
+    from commerce_v2 import now
+    key=str(uuid.uuid5(uuid.NAMESPACE_URL,'shopora:in-app:'+entity+':'+stage))
+    m.run(c,"INSERT INTO customer_notifications VALUES(:id,:uid,:title,:oid,:created,NULL) "
+          "ON CONFLICT(id) DO NOTHING",id=key,uid=uid,title=title,oid=oid,created=now().isoformat())
+
+
 def enqueue(m,c,uid,entity,stage,data):
     from commerce_v2 import now
     event=str(uuid.uuid5(uuid.NAMESPACE_URL,'shopora:'+entity+':'+stage))
     m.run(c,"INSERT INTO commerce_outbox VALUES(:id,:uid,:stage,:payload,'queued',0,:stamp) ON CONFLICT(id) DO NOTHING",
           id=event,uid=uid,stage=stage,payload=json.dumps(data),stamp=now().isoformat())
+    in_app(m,c,uid,entity,stage,TITLES[stage],data.get('order_id'))
 
 
 def message(stage, data):
@@ -30,6 +39,7 @@ def message(stage, data):
     fields=[('Order',data.get('order_id') or data.get('id')),('Refund request',data.get('refund_id')),
             ('Replacement request',data.get('replacement_id')),('Transaction',data.get('transaction_id')),
             ('Payment reference',data.get('payment_id')),('Fulfillment reference',data.get('reference')),
+            ('Product',data.get('product_name')),('Current price',f"INR {data['price_minor']/100:.2f}" if 'price_minor' in data else None),
             ('Status',data.get('state') or data.get('payment_state')),('Review note',data.get('note'))]
     if data.get('amount_minor') is not None:
         amount=data['amount_minor']
@@ -47,6 +57,14 @@ def message(stage, data):
           f'<h1>{escape(title)}</h1><table cellpadding="8">{entries}</table>'
           f'<p>{escape(note)}</p></main></body></html>')
     return {'subject':'Shopora | '+title,'textContent':text,'htmlContent':html}
+
+
+def send_transactional(email,payload):
+    payload={**payload,'sender':{'email':os.getenv('EMAIL_FROM','')},'to':[{'email':email}]}
+    request=urllib.request.Request('https://api.brevo.com/v3/smtp/email',json.dumps(payload).encode(),
+             {'api-key':os.getenv('BREVO_API_KEY',''),'Content-Type':'application/json','User-Agent':'Shopora/2.2'})
+    with urllib.request.urlopen(request,timeout=8):
+        return
 
 
 def drain(m):
@@ -85,6 +103,10 @@ def drain(m):
 
 def install(m):
     with m.db() as c:
+        m.run(c,"""CREATE TABLE IF NOT EXISTS customer_notifications(
+              id TEXT PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),title TEXT NOT NULL,
+              order_id INTEGER,created TEXT NOT NULL,read_at TEXT)""")
+        m.run(c,'CREATE INDEX IF NOT EXISTS account_notification_owner ON customer_notifications(uid,created)')
         m.run(c,"""CREATE TABLE IF NOT EXISTS commerce_outbox(
               id TEXT PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),stage TEXT NOT NULL,payload TEXT NOT NULL,
               state TEXT NOT NULL,attempts INTEGER NOT NULL,updated TEXT NOT NULL)""")

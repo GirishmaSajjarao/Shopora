@@ -12,13 +12,16 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 import jwt
 from typing import Literal
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from urllib.parse import urlsplit
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from email.message import EmailMessage
 from cloud_storage import ephemeral_enabled, validate_database_url
+import account_center
+import account_security
+import customer_products
 import commerce_notices
 import commerce_v2
 import returns_v21
@@ -181,6 +184,7 @@ class Item(BaseModel): pid:int; qty:int=Field(default=1,ge=0,le=99)
 class Checkout(BaseModel):
     address: str = Field(min_length=5,max_length=800)
     success: bool = True
+    coupon: str | None = Field(default=None,min_length=3,max_length=24,pattern=r'^[A-Za-z0-9-]+$')
     pricing_profile: Literal['standard','demo_offer'] = 'standard'
     delivery_method: Literal['standard','express'] = 'standard'
     method: commerce_v2.PaymentMethod = 'upi'
@@ -265,6 +269,8 @@ def register(a:Credentials):
     with db() as c:
         if rows(c,'SELECT id FROM users WHERE email=:e',e=email): raise HTTPException(409,'Email already registered; use sign in or resend code')
         run(c,"INSERT INTO users(email,password,role,verified) VALUES(:e,:p,'customer',:v)",e=email,p=password(a.password),v=int(not EMAIL_REQUIRED))
+        run(c,'INSERT INTO customer_profiles(uid,created) SELECT id,:stamp FROM users WHERE email=:email',
+            stamp=commerce_v2.now().isoformat(),email=email)
         if EMAIL_REQUIRED:issue_code(c,email)
     return {'registered':True,'verification_required':EMAIL_REQUIRED}
 class Verify(BaseModel): email:str=Field(max_length=254); code:str=Field(max_length=12)
@@ -278,7 +284,10 @@ def verify(a:Verify):
         if digest is not None:
             valid=hmac.compare_digest(digest,hmac.new(SECRET.encode(),(email+a.code).encode(),hashlib.sha256).hexdigest())
             if valid:
-                run(c,'UPDATE users SET verified=1 WHERE email=:e',e=email);run(c,'DELETE FROM email_codes WHERE email=:e',e=email)
+                run(c,'UPDATE users SET verified=1 WHERE email=:e',e=email)
+                run(c,'DELETE FROM email_codes WHERE email=:e',e=email)
+                uid=run(c,'SELECT id FROM users WHERE email=:email',email=email).scalar_one()
+                commerce_notices.in_app(sys.modules[__name__],c,uid,str(uid),'verified','Email verified')
     if not valid:raise HTTPException(400,'Invalid or expired code')
     return {'verified':True}
 @app.post('/api/resend-code')
@@ -307,8 +316,15 @@ def count_login_attempt(key):
         login_windows[key] = expires, count + 1
 
 
-def session_token(user_id, lifetime):
-    claims = {'sub': str(user_id), 'exp': datetime.now(timezone.utc) + lifetime}
+def session_token(user_id, lifetime, connection=None):
+    expiry=datetime.now(timezone.utc)+lifetime
+    sid=secrets.token_hex(16)
+    claims={'sub':str(user_id),'exp':expiry,'jti':sid}
+    with (db() if connection is None else nullcontext(connection)) as c:
+        run(c,'DELETE FROM account_sessions WHERE uid=:uid AND expires<=:now',uid=user_id,now=int(time.time()))
+        run(c,'INSERT INTO account_sessions VALUES(:id,:uid,:created,:expires)',id=sid,uid=user_id,
+            created=commerce_v2.now().isoformat(),expires=int(expiry.timestamp()))
+        account_security.record(sys.modules[__name__],c,user_id,'Signed in')
     if session_audience:
         claims['aud'] = session_audience
     return jwt.encode(claims, SECRET, algorithm='HS256')
@@ -328,7 +344,13 @@ def login(a:Credentials, request: Request):
     if not u['verified']:raise HTTPException(403,'Verify your email before signing in')
     with login_lock:
         login_windows.pop((request.client.host if request.client else '', email), None)
-    return {'token':session_token(u['id'], timedelta(hours=8)),'role':u['role']}
+    with db() as c:
+        run(c,'UPDATE users SET id=id WHERE id=:uid',uid=u['id'])
+        current=run(c,'SELECT password FROM users WHERE id=:uid AND verified=1',uid=u['id']).scalar_one_or_none()
+        if current!=stored:
+            raise HTTPException(401,'Invalid credentials')
+        signed=session_token(u['id'],timedelta(hours=8),c)
+    return {'token':signed,'role':u['role']}
 def user(authorization:str=Header(default='')):
     try:
         scheme, token = authorization.split(' ', 1)
@@ -338,8 +360,15 @@ def user(authorization:str=Header(default='')):
         claims = jwt.decode(token, SECRET, algorithms=['HS256'], audience=session_audience,
                             options={'require': required_claims})
         uid = int(claims['sub'])
-        with db() as c: u=rows(c,'SELECT id,email,role FROM users WHERE id=:i AND verified=1',i=uid)
-        if u:return u[0]
+        sid=claims.get('jti')
+        with db() as c:
+            u=rows(c,'SELECT id,email,role FROM users WHERE id=:i AND verified=1',i=uid)
+            if sid and not rows(c,'SELECT id FROM account_sessions WHERE id=:sid AND uid=:uid AND expires>:now',
+                                sid=sid,uid=uid,now=int(time.time())):
+                raise ValueError('Revoked session')
+            if not sid and rows(c,'SELECT uid FROM account_revocations WHERE uid=:uid',uid=uid):
+                raise ValueError('Revoked session')
+        if u:return {**u[0],'_sid':sid}
     except (jwt.PyJWTError,ValueError,KeyError):pass
     raise HTTPException(401,'Login required')
 def admin(u=Depends(user)):
@@ -349,7 +378,7 @@ def admin(u=Depends(user)):
 def products(q:str='',category:str=''):
     with db() as c:return rows(c,'SELECT * FROM products WHERE (lower(name) LIKE lower(:q) OR lower(description) LIKE lower(:q)) AND lower(category) LIKE lower(:k) ORDER BY id',q='%'+q+'%',k=category or '%')
 @app.get('/api/profile')
-def profile(u=Depends(user)):return u
+def profile(u=Depends(user)):return {key:u[key] for key in ('id','email','role')}
 @app.get('/api/cart')
 def cart(u=Depends(user)):
     with db() as c:return rows(c,'SELECT products.*,cart.qty FROM cart JOIN products ON products.id=cart.pid WHERE uid=:u',u=u['id'])
@@ -363,12 +392,17 @@ def add(a:Item,u=Depends(user)):
     return {'ok':True}
 @app.get('/api/wishlist')
 def wishlist(u=Depends(user)):
-    with db() as c:return rows(c,'SELECT products.* FROM wishlist JOIN products ON pid=products.id WHERE uid=:u',u=u['id'])
+    with db() as c:return rows(c,'SELECT products.*,w.price AS saved_price FROM wishlist JOIN products ON wishlist.pid=products.id LEFT JOIN wishlist_prices w ON w.uid=wishlist.uid AND w.pid=wishlist.pid WHERE wishlist.uid=:u',u=u['id'])
 @app.post('/api/wishlist')
 def wish(a:Item,u=Depends(user)):
     with db() as c:
         if not rows(c,'SELECT id FROM products WHERE id=:i',i=a.pid):raise HTTPException(404,'Product missing')
         run(c,'INSERT INTO wishlist VALUES(:u,:i) ON CONFLICT(uid,pid) DO NOTHING' if a.qty else 'DELETE FROM wishlist WHERE uid=:u AND pid=:i',u=u['id'],i=a.pid)
+        if a.qty:
+            run(c,'INSERT INTO wishlist_prices SELECT :u,id,price FROM products WHERE id=:i '
+                  'ON CONFLICT(uid,pid) DO NOTHING',u=u['id'],i=a.pid)
+        else:
+            run(c,'DELETE FROM wishlist_prices WHERE uid=:u AND pid=:i',u=u['id'],i=a.pid)
     return {'ok':True}
 @app.post('/api/checkout')
 def checkout(a:Checkout,tasks:BackgroundTasks,u=Depends(user)):
@@ -389,9 +423,13 @@ def overview(u=Depends(admin)):
 def create_product(p:Product,u=Depends(admin)):
     with db() as c:return {'id':run(c,'INSERT INTO products(name,category,price,stock,description) VALUES(:name,:category,:price,:stock,:description) RETURNING id',**p.model_dump()).scalar_one()}
 @app.put('/api/admin/products/{pid}')
-def update_product(pid:int,p:Product,u=Depends(admin)):
+def update_product(pid:int,p:Product,tasks:BackgroundTasks,u=Depends(admin)):
     with db() as c:
+        run(c,'UPDATE products SET id=id WHERE id=:id',id=pid)
+        previous=rows(c,'SELECT * FROM products WHERE id=:id',id=pid)
         if not run(c,'UPDATE products SET name=:name,category=:category,price=:price,stock=:stock,description=:description WHERE id=:id',id=pid,**p.model_dump()).rowcount:raise HTTPException(404,'Not found')
+        customer_products.check_alerts(sys.modules[__name__],c,pid,previous[0],p.model_dump())
+    tasks.add_task(commerce_notices.drain,sys.modules[__name__])
     return {'ok':True}
 @app.put('/api/admin/orders/{oid}')
 def status(oid:int,s:Status,u=Depends(admin)):
@@ -410,6 +448,8 @@ def status(oid:int,s:Status,u=Depends(admin)):
                 raise HTTPException(404, 'Not found')
             raise HTTPException(409, 'Use the return review queue to resolve this order')
         if s.status in ('Shipped','Out for Delivery','Delivered','Returned'):
+            owner=run(c,'SELECT uid FROM orders WHERE id=:id',id=oid).scalar_one()
+            commerce_notices.in_app(sys.modules[__name__],c,owner,str(oid),s.status,'Order '+s.status.lower(),oid)
             run(c,'INSERT INTO demo_dispatches VALUES(:id,:stamp) ON CONFLICT(order_id) DO NOTHING',
                 id=oid,stamp=commerce_v2.now().isoformat())
         if s.status=='Delivered':
@@ -453,13 +493,13 @@ def start_chat(kind:str,u=Depends(user)):
         if len(chat_sessions)>=512:
             chat_sessions.popitem(last=False)
         key=secrets.token_hex(16)
-        chat_sessions[key]={'owner':(u['id'],u['role'],kind),'expires':now+1800,'turns':[],'busy':False}
+        chat_sessions[key]={'owner':(u['id'],u['role'],u.get('_sid'),kind),'expires':now+1800,'turns':[],'busy':False}
     return {'session_id':key}
 
 
 def owned_chat(key,kind,u):
     entry=chat_sessions.get(key)
-    if not entry or entry['owner']!=(u['id'],u['role'],kind) or entry['expires']<=time.monotonic():
+    if not entry or entry['owner']!=(u['id'],u['role'],u.get('_sid'),kind) or entry['expires']<=time.monotonic():
         raise HTTPException(404,'Chat session not found')
     return entry
 
@@ -637,6 +677,9 @@ install_returns(sys.modules[__name__])
 commerce_notices.install(sys.modules[__name__])
 commerce_v2.install(sys.modules[__name__])
 returns_v21.install(sys.modules[__name__])
+account_center.install(sys.modules[__name__])
+account_security.install(sys.modules[__name__])
+customer_products.install(sys.modules[__name__])
 refund_agent.install(sys.modules[__name__])
 install_evaluations(sys.modules[__name__])
 

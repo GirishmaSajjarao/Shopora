@@ -147,7 +147,142 @@ function applyAdminNav() {
     if(button)button.setAttribute('aria-expanded',String(!adminNavHidden));
 }
 function toggleAdminNav(){adminNavHidden=!adminNavHidden;applyAdminNav();}
-function chrome(){document.body.classList.toggle('admin-mode',role==='admin'); $('tools').innerHTML=`${role==='admin'?'<button class="iconbtn admin-menu" id="adminMenu" type="button" aria-controls="adminNavigation" aria-expanded="true" onclick="toggleAdminNav()">Menu</button>':''}<button class="iconbtn" title="Wishlist" aria-label="Wishlist" onclick="requireLogin(showWish)">${icon('heart')}<span id="wishBadge" class="badge" hidden></span></button><button class="iconbtn" title="Cart" aria-label="Cart" onclick="requireLogin(showCart)">${icon('cart')}<span id="cartBadge" class="badge" hidden></span></button><button class="iconbtn theme-button" id="themeToggle" aria-label="Dark theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button><div class="profilewrap"><button class="iconbtn" title="${token?'Profile':'Sign in'}" aria-label="Profile" onclick="profileMenu()">${icon('user')}</button><div class="menu" id="profileMenu" hidden></div></div>`;$('catbar').innerHTML='<button onclick="home()">All departments</button>'+cats.map(c=>`<button onclick="home('', '${c}')">${c}</button>`).join('');applyTheme();updateBadges();applyAdminNav()}function profileMenu(){if(preview){$('notice').textContent='Accounts require a connected backend.';return;}if(!token){auth();return}let m=$('profileMenu');m.hidden=!m.hidden;m.innerHTML=`<small>Signed in · ${esc(role)}</small><button onclick="profilePage()">My profile</button>${role==='admin'?'<button onclick="adminPage()">Management workspace</button>':'<button onclick="showOrders()">My orders</button>'}<button onclick="logout()">Sign out</button>`}const profilePage=act(async()=>{let u=await api('profile');render(`<div class="card"><h1>My profile</h1><p>${esc(u.email)}</p><p>${esc(u.role)}</p><button onclick="logout()">Sign out</button></div>`);chrome()});let catalogue=[],page=1;
+function chrome(){document.body.classList.toggle('admin-mode',role==='admin'); $('tools').innerHTML=`${role==='admin'?'<button class="iconbtn admin-menu" id="adminMenu" type="button" aria-controls="adminNavigation" aria-expanded="true" onclick="toggleAdminNav()">Menu</button>':''}<button class="iconbtn" title="Wishlist" aria-label="Wishlist" onclick="requireLogin(showWish)">${icon('heart')}<span id="wishBadge" class="badge" hidden></span></button><button class="iconbtn" title="Cart" aria-label="Cart" onclick="requireLogin(showCart)">${icon('cart')}<span id="cartBadge" class="badge" hidden></span></button><button class="iconbtn theme-button" id="themeToggle" aria-label="Dark theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button><div class="profilewrap"><button class="iconbtn" title="${token?'Profile':'Sign in'}" aria-label="Profile" onclick="profileMenu()">${icon('user')}</button><div class="menu" id="profileMenu" hidden></div></div>`;$('catbar').innerHTML='<button onclick="home()">All departments</button>'+cats.map(c=>`<button onclick="home('', '${c}')">${c}</button>`).join('');applyTheme();updateBadges();applyAdminNav()}function profileMenu(){if(preview){$('notice').textContent='Accounts require a connected backend.';return;}if(!token){auth();return}let m=$('profileMenu');m.hidden=!m.hidden;m.innerHTML=`<small>Signed in · ${esc(role)}</small><button onclick="profilePage()">My profile</button>${role==='admin'?'<button onclick="adminPage()">Management workspace</button>':'<button onclick="showOrders()">My orders</button>'}<button onclick="logout()">Sign out</button>`}const profilePage=act(async()=>{
+    if(role==='admin'){await adminPage();return;}
+    $('profileMenu').hidden=true;
+    await accountPage('profile');
+});
+const accountTabs=[['profile','Personal information'],['addresses','Saved addresses'],['orders','My orders'],
+    ['wishlist','Wishlist'],['returns','Returns and refunds'],['notifications','Notifications'],['history','Recently viewed'],
+    ['security','Login and security'],['alerts','Product alerts'],['support','Help and support'],['privacy','Privacy and preferences']];
+function accountLayout(tab,body){
+    return `<div class="account-layout"><aside class="card account-nav" aria-label="Account navigation"><h2>My account</h2>
+    ${accountTabs.map(([key,label])=>`<button class="secondary" ${tab===key?'aria-current="page"':''} onclick="accountPage('${key}')">${label}</button>`).join('')}</aside><div class="account-content">${body}</div></div>`;
+}
+function accountForm(form){
+    return Object.fromEntries(new FormData(form));
+}
+const accountPage=act(async tab=>{
+    if(tab==='orders'){await showOrders();return;}
+    if(tab==='wishlist'){await showWish();return;}
+    if(tab==='returns'){await refundCenter();return;}
+    const response=tab==='profile'||tab==='privacy'?await api('account'):await api('account/'+tab.replace('history','viewed').replace('support','tickets'));
+    let body='';
+    if(tab==='profile'){
+        body=`<h1>Personal information</h1><section class="card"><p>${esc(response.email)} ? Verified</p>
+        <p>Member since ${esc(response.created?.slice(0,10)||'date unavailable')}</p>
+        ${response.avatar?'<img id="accountAvatar" alt="Your profile photo" width="100" height="100">':''}
+        <form class="account-form" onsubmit="event.preventDefault();saveAccount(this)">
+          <label>Full name <input name="name" maxlength="100" value="${esc(response.name)}"></label>
+          <label>Mobile number <input name="mobile" type="tel" maxlength="24" value="${esc(response.mobile)}"></label><button>Save profile</button>
+        </form>
+        <form class="account-form" onsubmit="event.preventDefault();uploadAccountAvatar(this)">
+          <label>Profile photo <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><button>Upload photo</button>
+        </form></section>`;
+    }else if(tab==='addresses'){
+        const addressForm=row=>`<form class="account-form" onsubmit="event.preventDefault();saveAddress(this,'${row.id||''}')">
+            <label>Label <select name="label">${['Home','Work','Other'].map(label=>`<option ${row.label===label?'selected':''}>${label}</option>`).join('')}</select></label>
+            <label>Street address <input name="line" minlength="5" maxlength="300" value="${esc(row.line||'')}" required></label>
+            <label>City <input name="city" maxlength="70" value="${esc(row.city||'')}" required></label>
+            <label>Postal code <input name="postal" maxlength="16" value="${esc(row.postal||'')}" required></label>
+            <label><input name="default" type="checkbox" ${row.default?'checked':''}> Default address</label>
+            <button>${row.id?'Save changes':'Add address'}</button>${row.id?`<button type="button" class="secondary" onclick="deleteAddress('${row.id}')">Delete address</button>`:''}
+        </form>`;
+        body=`<h1>Saved addresses</h1>${response.map(row=>`<details class="card"><summary>${esc(row.label)} ? ${esc(row.city)}${row.default?' ? Default':''}</summary>${addressForm(row)}</details>`).join('')}
+            <section class="card"><h2>Add an address</h2>${addressForm({})}</section>`;
+    }else if(tab==='notifications'){
+        body=`<h1>Notifications</h1><p>${response.unread} unread</p><button onclick="markNotification('')">Mark all as read</button>
+        ${response.items.map(item=>`<article class="card"><strong>${esc(item.title)}</strong><p>${esc(item.created.slice(0,10))}${item.read_at?'':' ? Unread'}</p>
+        ${item.order_id?`<button class="secondary" onclick="showOrders(${Number(item.order_id)})">View order #${Number(item.order_id)}</button>`:''}
+        ${item.read_at?'':`<button class="secondary" onclick="markNotification('${esc(item.id)}')">Mark as read</button>`}</article>`).join('')||'<p>No notifications yet.</p>'}`;
+    }else if(tab==='history'){
+        body=`<h1>Recently viewed</h1>${response.length?`<button onclick="clearAccountHistory()">Clear history</button><div class="grid catalogue-grid">${response.map(productCard).join('')}</div>`:
+             '<p>Nothing saved. You can enable browsing history in Privacy and preferences.</p>'}`;
+    }else if(tab==='security'){
+        body=`<h1>Login and security</h1><section class="card"><h2>Active sessions</h2><ul>${response.sessions.map(row=>`<li>${esc(row.created)}${row.current?' ? Current session':''}</li>`).join('')}</ul>
+        <button class="secondary" onclick="accountSecurity('revoke-others')">Sign out other sessions</button>
+        <h2>Recent activity</h2><ul>${response.events.map(row=>`<li>${esc(row.event)} ? ${esc(row.created)}</li>`).join('')}</ul></section>
+        <form class="card account-form" onsubmit="event.preventDefault();accountSecurity('password',this)"><h2>Change password</h2>
+        <label>Current password <input name="current_password" type="password" autocomplete="current-password" required></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" required></label><button>Change password</button></form>
+        <form class="card account-form" onsubmit="event.preventDefault();accountSecurity('email',this)"><h2>Change verified email</h2>
+        <label>New email <input name="email" type="email" required></label>
+        <label>Current password <input name="current_password" type="password" autocomplete="current-password" required></label><button>Send confirmation</button></form>
+        <form class="card account-form" onsubmit="event.preventDefault();accountSecurity('email/verify',this)">
+        <label>Confirmation code <input name="code" autocomplete="one-time-code" required></label><button>Verify new address</button></form>`;
+    }else if(tab==='alerts'){
+        body=`<h1>Product alerts</h1>${response.map(row=>`<article class="card"><strong>${esc(row.name)}</strong><p>${esc(row.kind.replaceAll('_',' '))}</p>
+        <button class="secondary" onclick="unsubscribeProduct('${row.id}')">Unsubscribe</button></article>`).join('')||'<p>No product alerts. Subscribe from a product page.</p>'}`;
+    }else if(tab==='support'){
+        body=`<h1>Help and support</h1><section class="card"><h2>Frequently asked questions</h2>
+        <details><summary>How does shipping work?</summary><p>Order history shows simulated delivery updates.</p></details>
+        <details><summary>How do I request a return?</summary><p>Open Returns and refunds to check eligibility and submit a request.</p></details>
+        <details><summary>Will I be charged?</summary><p>Checkout, payments, and refunds are simulated.</p></details></section>
+        <form class="card account-form" onsubmit="event.preventDefault();createSupportTicket(this)"><h2>Contact support</h2>
+        <label>Subject <input name="subject" required minlength="3" maxlength="100"></label>
+        <label>Message <textarea name="description" required minlength="10" maxlength="1500"></textarea></label><button>Submit ticket</button></form>
+        ${response.map(item=>`<article class="card"><h2>${esc(item.subject)}</h2><p>${esc(item.status)} ? ${esc(item.created.slice(0,10))}</p><p>${esc(item.description)}</p>
+        ${item.reply?`<p>Support reply: ${esc(item.reply)}</p>`:''}</article>`).join('')}`;
+    }else if(tab==='privacy'){
+        const prefs=response.preferences;
+        body=`<h1>Privacy and preferences</h1><form class="card account-form" onsubmit="event.preventDefault();savePrivacy(this)">
+        ${[['history','Save recently viewed products'],['personalization','Personalize product suggestions'],['marketing','Opt in to marketing messages']].map(([key,label])=>
+          `<label><input name="${key}" type="checkbox" ${prefs[key]?'checked':''}> ${label}</label>`).join('')}
+        <label>Theme <select name="theme">${['system','light','dark'].map(theme=>`<option ${theme===prefs.theme?'selected':''}>${theme}</option>`).join('')}</select></label><button>Save preferences</button></form>
+        <section class="card"><h2>Manage account data</h2><button onclick="exportAccount()">Download account data</button></section>
+        <form class="card account-form" onsubmit="event.preventDefault();requestRemoval(this)"><h2>Account deletion request</h2>
+        <label>Type DELETE MY ACCOUNT <input name="confirmation" required></label><button>Request deletion</button></form>`;
+    }
+    render(accountLayout(tab,body));
+    if(tab==='profile'&&response.avatar){
+        const img=$('accountAvatar');
+        const file=await privateFile('account/avatar');
+        if(img?.isConnected){const url=URL.createObjectURL(file);img.onload=()=>URL.revokeObjectURL(url);img.src=url;}
+    }
+});
+const unsubscribeProduct=act(async id=>{await api('account/alerts/'+id,'DELETE');await accountPage('alerts');});
+const saveAccount=act(async form=>{await api('account','PUT',accountForm(form));await accountPage('profile');$('notice').textContent='Profile saved';});
+const saveAddress=act(async(form,id)=>{
+    const data=accountForm(form);
+    await api('account/addresses'+(id?'/'+id:''),id?'PUT':'POST',{...data,default:form.elements.default.checked});
+    await accountPage('addresses');
+});
+const deleteAddress=act(async id=>{if(confirm('Delete this saved address?')){await api('account/addresses/'+id,'DELETE');await accountPage('addresses');}});
+const markNotification=act(async id=>{await api('account/notifications/'+(id?id+'/':'')+'read','POST');await accountPage('notifications');});
+const clearAccountHistory=act(async()=>{await api('account/viewed','DELETE');await accountPage('history');});
+const createSupportTicket=act(async form=>{await api('account/tickets','POST',accountForm(form));await accountPage('support');});
+const savePrivacy=act(async form=>{
+    const data=accountForm(form);
+    await api('account/preferences','PUT',{theme:data.theme,history:!!data.history,personalization:!!data.personalization,marketing:!!data.marketing});
+    if(data.theme==='system')localStorage.removeItem('shopora-theme');else localStorage.setItem('shopora-theme',data.theme);
+    applyTheme();await accountPage('privacy');
+});
+const requestRemoval=act(async form=>{await api('account/removal','POST',accountForm(form));form.reset();$('notice').textContent='Account deletion request submitted';});
+const accountSecurity=act(async(action,form)=>{
+    await api('account/security/'+action,'POST',form?accountForm(form):undefined);
+    if(action==='password'||action==='email/verify'){logout();$('notice').textContent='Account updated. Sign in again.';}
+    else {await accountPage('security');$('notice').textContent=action==='email'?'Check the new email for a confirmation code.':'Other sessions signed out';}
+});
+async function privateFile(path,options={}){
+    const identity=token;
+    const response=await fetch(base+'/api/'+path,{...options,headers:{...options.headers,Authorization:'Bearer '+identity}});
+    if(identity!==token)throw new DOMException('Account changed','AbortError');
+    if(!response.ok)throw Error('Unable to complete private file request.');
+    return response.blob();
+}
+const uploadAccountAvatar=act(async form=>{
+    const file=form.elements.photo.files[0];
+    if(!file||file.size>1048576)throw Error('Choose an image up to 1 MiB.');
+    await privateFile('account/avatar',{method:'PUT',headers:{'Content-Type':file.type},body:file});
+    await accountPage('profile');
+});
+function downloadBlob(blob,name){
+    const url=URL.createObjectURL(blob),link=document.createElement('a');
+    link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+const exportAccount=act(async()=>downloadBlob(await privateFile('account/export'),'shopora-account.json'));
+const downloadOrderReceipt=act(async id=>downloadBlob(await privateFile('account/orders/'+id+'/receipt'),'shopora-receipt-'+id+'.pdf'));
+let catalogue=[],page=1;
 function writeCatalogueUrl(values, mode='replaceState') {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(values)) {
@@ -213,19 +348,24 @@ function updateComparison() {
 }
 function toggleCompare(id) {
     if(comparison.has(id)) comparison.delete(id);
-    else if(comparison.size < 3) comparison.add(id);
-    else { $('notice').textContent='Compare up to three products'; return; }
+    else if(comparison.size>=4){$('notice').textContent='Compare up to four products';return;}
+    else if(comparison.size&&catalogue.find(p=>p.id===id)?.category!==catalogue.find(p=>comparison.has(p.id))?.category){
+        $('notice').textContent='Choose products from the same department';return;
+    }else comparison.add(id);
     updateComparison();
 }
 function showComparison() {
     const rows = catalogue.filter(p => comparison.has(p.id));
-    if (!rows.length) return;
+    if(rows.length<2){$('notice').textContent='Choose at least two products to compare';return;}
     $('compareBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th scope="col">Product</th>${rows.map(p=>`<th scope="col">${esc(p.name)}</th>`).join('')}</tr></thead><tbody>
+      <tr><th scope="row">Image</th>${rows.map(p=>`<td>${picture(p)}</td>`).join('')}</tr>
       <tr><th scope="row">Price</th>${rows.map(p=>`<td>${money(p.price)}</td>`).join('')}</tr>
       <tr><th scope="row">Availability</th>${rows.map(p=>`<td>${p.stock?`${p.stock} in stock`:'Out of stock'}</td>`).join('')}</tr>
-      <tr><th scope="row">Details</th>${rows.map(p=>`<td>${esc(p.description||'?')}</td>`).join('')}</tr></tbody></table></div>`;
+      <tr><th scope="row">Details</th>${rows.map(p=>`<td>${esc(p.description||'?')}</td>`).join('')}</tr></tbody></table></div>
+    ${token&&!preview?`<button class="secondary" onclick="compareSummary(this)" data-ids="${rows.map(row=>row.id).join(',')}">Summarize differences with AI</button><p role="status"></p>`:''}`;
     $('compareDialog').showModal();
 }
+const compareSummary=act(async button=>{button.disabled=true;try{const result=await api('products/compare','POST',{product_ids:button.dataset.ids.split(',').map(Number)});if(button.isConnected)button.nextElementSibling.textContent=result.summary;}finally{button.disabled=false;}});
 function productCard(p) {
     return `<article class="card product">
         <a class="art" href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})" aria-label="View ${esc(p.name)}">${picture(p)}</a>
@@ -257,7 +397,7 @@ function loadProducts(mode='replaceState') {
 }
 function readViewedProducts() {
     try {
-        const ids=JSON.parse(localStorage.getItem('shopora-viewed')||'[]');
+        const ids=JSON.parse(sessionStorage.getItem('shopora-viewed')||'[]');
         return Array.isArray(ids)?ids.filter(Number.isSafeInteger).slice(0,8):[];
     } catch { return []; }
 }
@@ -273,9 +413,16 @@ const detail = act(async (id, navigate=true) => {
     if(navigate) writeCatalogueUrl({product:id},'pushState');
     closeSuggestions();
     const entry=media.products[id], gallery=[entry?.primary_image || placeholder,...(entry?.gallery_images || [])];
-    const recent=viewed.filter(value=>value!==id).map(value=>catalogue.find(item=>item.id===value)).filter(Boolean).slice(0,4);
-    viewed=[id,...viewed.filter(value=>value!==id)].slice(0,8);
-    try { localStorage.setItem('shopora-viewed',JSON.stringify(viewed)); } catch {}
+    let recent=[],suggestions=[];
+    if(token&&role==='customer'&&!preview){
+        recent=(await api('account/viewed')).filter(item=>item.id!==id).slice(0,4);
+        await api('account/viewed/'+id,'POST');
+        suggestions=await api('account/recommendations');
+    }else if(!token){
+        recent=viewed.filter(value=>value!==id).map(value=>catalogue.find(item=>item.id===value)).filter(Boolean).slice(0,4);
+        viewed=[id,...viewed.filter(value=>value!==id)].slice(0,8);
+        try{sessionStorage.setItem('shopora-viewed',JSON.stringify(viewed));}catch{}
+    }
     render(`<nav class="crumb" aria-label="Breadcrumb"><button class="secondary" onclick="returnToCatalogue()">Back to shop</button> / ${esc(p.category)}</nav>
     <div class="detail-grid"><div>
         <button type="button" class="detail-art" id="productZoom" aria-label="Enlarge product image">${imageMarkup(gallery[0],entry?.image_alt || p.name,true)}</button>
@@ -288,14 +435,42 @@ const detail = act(async (id, navigate=true) => {
         <button class="secondary" ${p.stock?'':'disabled'} onclick="requireLogin(()=>detailAdd(${p.id},true))">Buy now</button>
         <button class="secondary" onclick="requireLogin(()=>wish(${p.id},1))">Save to wishlist</button></div>
         <p><small>${entry?'Illustrative product photography':'Photography unavailable'}</small></p>
+        ${!preview?`<button class="secondary" onclick="requireLogin(()=>subscribeProduct(${id},'price_drop'))">Price drop alert</button>
+        <button class="secondary" onclick="requireLogin(()=>subscribeProduct(${id},'back_in_stock'))">Back-in-stock alert</button>`:''}
     </div></div>
+    ${!preview?`<section class="card" id="productReviews"><h2>Verified reviews</h2><p>Loading reviews?</p></section>`:''}
     <div class="sectionhead"><h2>Explore this department</h2></div><div class="grid catalogue-grid">${catalogue.filter(item=>item.id!==id&&item.category===p.category).slice(0,4).map(productCard).join('')}</div>
+    ${suggestions.length?`<div class="sectionhead"><h2>Based on your browsing</h2></div><div class="grid catalogue-grid">${suggestions.map(productCard).join('')}</div>`:''}
     ${recent.length?`<div class="sectionhead"><h2>Recently viewed</h2></div><div class="grid catalogue-grid">${recent.map(productCard).join('')}</div>`:''}`);
     updateComparison();
+    if(!preview)showReviews(id);
     let selected=0;
     $('view').querySelectorAll('[data-angle]').forEach(button=>button.addEventListener('click',()=>{selected=Number(button.dataset.angle);$('productZoom').innerHTML=imageMarkup(gallery[selected],entry?.image_alt||p.name,true);}));
     $('productZoom').addEventListener('click',()=>{$('zoomImage').innerHTML=imageMarkup(gallery[selected],entry?.image_alt||p.name,true);$('imageDialog').showModal();});
     window.scrollTo(0,0);
+});
+const subscribeProduct=act(async(pid,kind)=>{await api('account/alerts/'+pid,'POST',{kind});$('notice').textContent='Product alert subscribed';});
+const showReviews=act(async pid=>{
+    const slot=$('productReviews');
+    const [catalogueReviews,own]=await Promise.all([api('products/'+pid+'/reviews'),role==='customer'&&token?api('account/reviews/'+pid):null]);
+    if(!slot?.isConnected)return;
+    slot.innerHTML=`<h2>Verified reviews</h2>
+    <p>${catalogueReviews.count?`${catalogueReviews.average.toFixed(1)} out of 5 ? ${catalogueReviews.count} verified reviews`:'No verified reviews yet.'}</p>
+    ${catalogueReviews.distribution.map(row=>`<p>${row.stars} stars <meter min="0" max="${catalogueReviews.count}" value="${row.count}"></meter> ${row.count}</p>`).join('')}
+    ${catalogueReviews.reviews.map(review=>`<article><strong>${review.stars}/5 ? Verified purchase</strong><p>${esc(review.body)}</p></article>`).join('')}
+    ${catalogueReviews.count>=3&&token?`<button class="secondary" onclick="summarizeReviews(${pid},this)">Summarize verified reviews</button><p role="status"></p>`:''}
+    ${role==='customer'&&token?`<form class="account-form" onsubmit="event.preventDefault();saveReview(${pid},this)">
+      <h3>${own?'Edit your review ? '+esc(own.state):'Review your verified purchase'}</h3>
+      <label>Rating <select name="stars">${[5,4,3,2,1].map(n=>`<option ${own?.stars===n?'selected':''}>${n}</option>`).join('')}</select></label>
+      <label>Review <textarea name="text" minlength="10" maxlength="1500" required>${esc(own?.body||'')}</textarea></label>
+      <button>Submit for moderation</button>${own?`<button type="button" class="secondary" onclick="deleteReview(${pid})">Delete my review</button>`:''}</form>`:''}`;
+});
+const saveReview=act(async(pid,form)=>{const data=accountForm(form);await api('account/reviews/'+pid,'PUT',{stars:Number(data.stars),text:data.text});await showReviews(pid);});
+const deleteReview=act(async pid=>{await api('account/reviews/'+pid,'DELETE');await showReviews(pid);});
+const summarizeReviews=act(async(pid,button)=>{
+    button.disabled=true;
+    try{const result=await api('products/'+pid+'/review-summary','POST');button.nextElementSibling.textContent=result.summary||'There are too few reviews to summarize.';}
+    finally{button.disabled=false;}
 });
 const detailAdd=act(async(id,buy=false)=>{
     if(!$('detailQty').reportValidity()) return;
@@ -353,11 +528,22 @@ const auth=()=>{
         <button type="button" class="secondary" onclick="if($('accountForm').reportValidity())sign(true)">Create account</button>
         <button type="button" class="secondary" id="resendOtp" onclick="resendCode()">Resend verification code</button>
       </form>
+      <button type="button" class="secondary" onclick="recoveryPage()">Forgot password?</button>
       <form id="otp" hidden onsubmit="event.preventDefault();verifyCode()">
         <label for="code">6-digit email code</label><input id="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
         <button type="submit">Verify email</button>
       </form></div></div>`);
 };
+function recoveryPage(){
+    render(`<section class="card"><h1>Recover your account</h1><form class="account-form" onsubmit="event.preventDefault();recoverAccount(this)">
+      <label>Email <input name="email" type="email" required></label><button>Request recovery code</button></form>
+      <form class="account-form" onsubmit="event.preventDefault();resetAccount(this)">
+      <label>Email <input name="email" type="email" required></label><label>Recovery code <input name="code" required autocomplete="one-time-code"></label>
+      <label>New password <input name="password" type="password" minlength="12" autocomplete="new-password" required></label>
+      <button>Reset password</button></form><button class="secondary" onclick="auth()">Back to sign in</button></section>`);
+}
+const recoverAccount=act(async form=>{await api('account/security/recovery','POST',accountForm(form));$('notice').textContent='If that account is registered, a recovery code will be sent.';});
+const resetAccount=act(async form=>{await api('account/security/reset','POST',accountForm(form));auth();$('notice').textContent='Password reset. Sign in with your new password.';});
 const sign=act(async register=>{
     const form=$('accountForm'), submit=form.querySelector('[type=submit]');
     submit.disabled=true;
@@ -381,7 +567,18 @@ const resendCode=act(async()=>{
     await api('resend-code','POST',{email:$('email').value,password:$('pass').value});
     showOtp();$('notice').textContent='New verification code sent';
 });
-function logout(){closeRegularChat();comparison.clear();updateComparison();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chrome();home();}
+function tokenSession(value){
+    try{
+        const encoded=value.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
+        return JSON.parse(atob(encoded)).jti||null;
+    }catch{return null;}
+}
+const accountChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('shopora-account'):null;
+accountChannel?.addEventListener('message',event=>{
+    if(event.data?.signedOut&&event.data.signedOut===tokenSession(token))logout(false);
+});
+function logout(notify=true){const identity=token;closeRegularChat();
+    const sid=tokenSession(identity);if(notify&&sid)accountChannel?.postMessage({signedOut:sid});if(notify&&identity&&!preview)fetch(base+'/api/account/security/logout',{method:'POST',headers:{Authorization:'Bearer '+identity}}).catch(()=>{});comparison.clear();updateComparison();sessionStorage.removeItem('token');sessionStorage.removeItem('role');token=role='';chrome();home();}
 let checkoutItems=[];
 const summaryRows = rows => rows.map(p=>`<p>${esc(p.name)} × ${p.qty} · ${money(p.price*p.qty)}</p>`).join('');
 const showCart=act(async()=>{
@@ -397,10 +594,11 @@ const showCart=act(async()=>{
 });
 const changeBag=act(async(pid,qty)=>{await api('cart','POST',{pid,qty:Number(qty)});await showCart();});
 const saveForLater=act(async pid=>{await api('wishlist','POST',{pid,qty:1});await api('cart','POST',{pid,qty:0});await showCart();$('notice').textContent='Moved to your wishlist';});
-function checkoutPage(address=''){
+async function checkoutPage(address=''){
     if(preview){$('notice').textContent='Checkout requires a connected backend.';return;}
+    const saved=role==='customer'?await api('account/addresses'):[];
     render(`<h1>Checkout</h1><div class="bag-layout"><form class="card" id="deliveryForm" onsubmit="event.preventDefault();reviewCheckout()">
-    <h2>1. Delivery address</h2><label for="address">Address</label><p><textarea id="address" required minlength="5" maxlength="500" autocomplete="street-address" rows="4">${esc(address)}</textarea></p>
+    <h2>1. Delivery address</h2>${saved.length?`<label>Use saved address <select onchange="$('address').value=this.value"><option value="">Enter a different address</option>${saved.map(row=>`<option value="${esc([row.line,row.city,row.postal].join(', '))}">${esc(row.label)} ? ${esc(row.city)}</option>`).join('')}</select></label>`:''}<label for="address">Address</label><p><textarea id="address" required minlength="5" maxlength="500" autocomplete="street-address" rows="4">${esc(address)}</textarea></p>
     <p>2. Review and simulate payment</p><button type="submit">Review order</button></form><section class="card bag-summary"><h2>Your items</h2>${summaryRows(checkoutItems)}<strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></section></div>`);
 }
 let checkoutAddress='', checkoutRequestKey='';
@@ -409,6 +607,7 @@ function reviewCheckout(){
     checkoutRequestKey=crypto.randomUUID();
     render(`<div class="card"><h1>Review your order</h1><h2>Delivery address</h2><p>${esc(checkoutAddress)}</p>${summaryRows(checkoutItems)}
     <label>Pricing <select id="demoPricing" onchange="updateCheckoutQuote()"><option value="standard">Standard</option><option value="demo_offer">Demo discount and tax</option></select></label>
+    <label>Coupon code <input id="demoCoupon" maxlength="24" autocomplete="off" onchange="updateCheckoutQuote()"></label>
     <label>Delivery <select id="demoDelivery" onchange="updateCheckoutQuote()"><option value="standard">Standard free delivery</option><option value="express">Demo express delivery</option></select></label>
     <p id="demoBreakdown" aria-live="polite"><strong>Total ${money(checkoutItems.reduce((sum,p)=>sum+p.price*p.qty,0))}</strong></p>
     <p>Demo payment. No card details are required.</p><button onclick="pay(true)">Place simulated order</button>
@@ -417,8 +616,9 @@ function reviewCheckout(){
 }
 const updateCheckoutQuote=act(async()=>{
     const pricing=$('demoPricing').value, delivery=$('demoDelivery').value;
-    const quote=await api('checkout/quote?profile='+pricing+'&delivery='+delivery);
-    if($('demoPricing')?.value!==pricing||$('demoDelivery')?.value!==delivery)return;
+    const coupon=$('demoCoupon').value.trim();
+    const quote=await api('checkout/quote?profile='+pricing+'&delivery='+delivery+(coupon?'&coupon='+encodeURIComponent(coupon):''));
+    if($('demoPricing')?.value!==pricing||$('demoDelivery')?.value!==delivery||$('demoCoupon')?.value.trim()!==coupon)return;
     const lines=Object.values(quote.lines);
     const sum=key=>lines.reduce((total,line)=>total+line[key],0)/100;
     $('demoBreakdown').textContent='Total '+money(quote.total/100)+' ? Discounts '+money(sum('item_discount')+sum('order_discount'))+' ? Tax '+money(sum('tax'))+' ? Shipping '+money(quote.shipping/100);
@@ -426,25 +626,48 @@ const updateCheckoutQuote=act(async()=>{
 const pay=act(async success=>{
     const method=$('demoMethod').value;
     const pricing_profile=$('demoPricing').value,delivery_method=$('demoDelivery').value;
-    const result=await api('checkout','POST',{address:checkoutAddress,success,method,pricing_profile,delivery_method,
+    const coupon=$('demoCoupon').value.trim()||null;
+    const result=await api('checkout','POST',{address:checkoutAddress,success,method,pricing_profile,delivery_method,coupon,
         idempotency_key:checkoutRequestKey+'-'+[method,pricing_profile,delivery_method,success?'ok':'fail'].join('-')});
     catalogCache=null;updateBadges();
     render(`<div class="card"><h1>Order placed</h1><p>Order #${result.id} · ${money(result.amount_minor/100)}</p><p>Payment was simulated.</p><button onclick="showOrders()">View order history</button> <button class="secondary" onclick="home()">Continue shopping</button></div>`);
 });
 const showWish=act(async()=>{
     const rows=await api('wishlist');media=await assetsReady;
-    render(`<h1>Wishlist</h1>${rows.length?`<div class="grid catalogue-grid">${rows.map(p=>`<article class="card product"><a class="art" href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})">${picture(p)}</a><h3>${esc(p.name)}</h3><h2>${money(p.price)}</h2><p class="${p.stock?'ok':'bad'}">${p.stock?'In stock':'Out of stock'}</p><button class="add" ${p.stock?'':'disabled'} onclick="add(${p.id},1)">Add to cart</button><button class="secondary" onclick="removeWish(${p.id})">Remove</button></article>`).join('')}</div>`:'<div class="empty"><h2>No saved products yet</h2><button onclick="home()">Explore Shopora</button></div>'}`);
+    render(`<h1>Wishlist</h1>${rows.length?`<div class="grid catalogue-grid">${rows.map(p=>`<article class="card product"><a class="art" href="?product=${p.id}" onclick="event.preventDefault();detail(${p.id})">${picture(p)}</a><h3>${esc(p.name)}</h3><h2>${money(p.price)}</h2><p class="${p.stock?'ok':'bad'}">${p.stock?'In stock':'Out of stock'}</p><button class="add" ${p.stock?'':'disabled'} onclick="add(${p.id},1)">Add to cart</button>${p.saved_price!=null&&p.saved_price!==p.price?`<p>Saved at ${money(p.saved_price)}</p>`:''}<button class="secondary" ${p.stock?'':'disabled'} onclick="moveWish(${p.id})">Move to cart</button><button class="secondary" onclick="removeWish(${p.id})">Remove</button></article>`).join('')}</div>`:'<div class="empty"><h2>No saved products yet</h2><button onclick="home()">Explore Shopora</button></div>'}`);
     updateBadges();
 });
+const moveWish=act(async id=>{const saved=(await api('cart')).find(row=>row.id===id);await api('cart','POST',{pid:id,qty:(saved?.qty||0)+1});await api('wishlist','POST',{pid:id,qty:0});await showWish();});
 const removeWish=act(async id=>{await api('wishlist','POST',{pid:id,qty:0});await showWish();});
-const showOrders=act(async()=>{
+const showOrders=act(async selected=>{
     const orders=await api('orders');
-    render('<h1>Order history</h1><button onclick="refundCenter()">Returns and refunds</button>'+(orders.map(o=>`<div class="card bag-item">
-        <div><strong>#${o.id}</strong></div><div><strong>${esc(o.status)}</strong><p>${money(o.total)} ? ${esc(o.created)}</p>
-        ${o.return_state?`<p>Return: ${esc(o.return_state)}${o.return_state==='refunded'?' ? '+money(o.refund_amount)+' simulated refund':''}</p>`:
+    render(accountLayout('orders','<h1>Order history</h1><div class="account-filters"><label>Search by order or product <input id="orderSearch" type="search" oninput="filterAccountOrders()"></label><label>Status <select id="orderStatus" onchange="filterAccountOrders()"><option value="">All statuses</option>'+
+    [...new Set(orders.map(row=>row.status))].map(state=>`<option>${esc(state)}</option>`).join('')+
+    '</select></label><label>From date <input id="orderDate" type="date" onchange="filterAccountOrders()"></label></div><button onclick="refundCenter()">Returns and refunds</button>'+
+    (orders.map(o=>`<article class="card" id="account-order-${o.id}" data-order-status="${esc(o.status)}" data-order-date="${esc(o.created.slice(0,10))}">
+        <h2>Order #${o.id} ? ${esc(o.status)}</h2><p>${esc(o.created)} ? Simulated payment and delivery</p>
+        <details ${Number(selected)===o.id?'open':''}><summary>Order details</summary><ul>${JSON.parse(o.items).map(item=>`<li>${esc(item.name)} ? ${item.qty}</li>`).join('')}</ul>
+        <p>Tracking: ${esc(o.status)}</p>${o.payment_id?`<p>Payment: ${esc(o.payment_state)}</p><button class="secondary" onclick="paymentReceipt('${esc(o.payment_id)}')">Payment summary</button><button class="secondary" onclick="downloadOrderReceipt(${o.id})">Download PDF receipt</button>`:''}
+        <button class="secondary" onclick="buyAgain(this)" data-items="${esc(o.items)}">Buy again</button></details>
+        ${o.return_state?`<p>Return: ${esc(o.return_state)}</p>`:
         o.status==='Delivered'?`<details><summary>Request a return</summary><form onsubmit="event.preventDefault();requestReturn(${o.id},this)">
         <label>Reason <select name="reason"><option>Damaged</option><option>Wrong item</option><option>No longer needed</option><option>Other</option></select></label>
-        <label>Note <input name="note" maxlength="500"></label><button>Send for approval</button></form></details>`:''}</div></div>`).join('')||'<div class="empty">You have no orders yet.</div>'));
+        <label>Note <input name="note" maxlength="500"></label><button>Send for approval</button></form></details>`:''}</article>`).join('')||'<p>No orders yet.</p>')));
+    if(selected)$('account-order-'+selected)?.scrollIntoView();
+});
+function filterAccountOrders(){
+    const text=$('orderSearch').value.trim().toLowerCase(),status=$('orderStatus').value,date=$('orderDate').value;
+    document.querySelectorAll('[data-order-status]').forEach(item=>{
+        item.hidden=Boolean((status&&item.dataset.orderStatus!==status)||(date&&item.dataset.orderDate<date)||!item.textContent.toLowerCase().includes(text));
+    });
+}
+const buyAgain=act(async button=>{
+    const current=await api('cart');
+    for(const item of JSON.parse(button.dataset.items)){
+        const saved=current.find(row=>row.id===item.id);
+        await api('cart','POST',{pid:item.id,qty:Math.min(99,(saved?.qty||0)+item.qty)});
+    }
+    await showCart();
 });
 const paymentReceipt=act(async id=>{
     const receipt=await api('payments/'+encodeURIComponent(id));
@@ -574,6 +797,34 @@ const reviewReturn=act(async(id,action)=>{
     await api('admin/returns/'+id,'POST',{action});
     await adminPage();
 });
+const experienceAdmin=act(async()=>{
+    const [stats,tickets,reviews,coupons,customers]=await Promise.all(['customer-experience','support','reviews','coupons','customers'].map(path=>api('admin/'+path)));
+    render(`<h1>Customer experience</h1><button class="secondary" onclick="adminPage()">Back to administration</button>
+    <div class="suite-grid">${Object.entries(stats).map(([label,rows])=>refundChart(label.replaceAll('_',' '),rows,label==='daily_sales_minor'?v=>money(v/100):String)).join('')}</div>
+    <section class="card"><h2>Customer accounts</h2>${customers.map(row=>`<p>Customer #${row.id} ? ${esc(row.name||'Unnamed')} ? ${row.verified?'Verified':'Verification pending'}${row.removal?' ? Removal '+esc(row.removal):''}</p>`).join('')||'<p>No customer accounts.</p>'}</section>
+    <section class="card"><h2>Support tickets</h2>${tickets.map(row=>`<details><summary>${esc(row.subject)} ? ${esc(row.status)}</summary><p>${esc(row.description)}</p>
+    <form class="account-form" onsubmit="event.preventDefault();manageSupport('${row.id}',this)">
+    <label>Status <select name="status">${['open','in_progress','resolved'].map(state=>`<option ${state===row.status?'selected':''}>${state}</option>`).join('')}</select></label>
+    <label>Reply <textarea name="reply" maxlength="1500">${esc(row.reply)}</textarea></label><button>Update ticket</button></form></details>`).join('')||'<p>No tickets.</p>'}</section>
+    <section class="card"><h2>Review moderation</h2>${reviews.map(row=>`<article><strong>${esc(row.name)} ? ${row.stars}/5 ? ${esc(row.state)}</strong><p>${esc(row.body)}</p>
+    <button onclick="moderateReview(${row.uid},${row.pid},'approved')">Approve</button><button class="secondary" onclick="moderateReview(${row.uid},${row.pid},'rejected')">Reject</button></article>`).join('')||'<p>No reviews.</p>'}</section>
+    <section class="card"><h2>Coupons</h2>${coupons.map(row=>`<p>${esc(row.code)} ? ${row.used}/${row.max_uses} used ? ${esc(row.expires)} <button class="secondary" onclick="toggleCoupon(this)" data-coupon="${esc(JSON.stringify(row))}">${row.enabled?'Disable':'Enable'}</button></p>`).join('')}
+    <form class="account-form" onsubmit="event.preventDefault();saveCoupon(this)">
+    <label>Code <input name="code" required minlength="3" maxlength="24"></label><label>Type <select name="kind"><option value="percent">Percentage</option><option value="fixed">Fixed INR</option></select></label>
+    <label>Discount <input name="value" type="number" min="1" required></label><label>Minimum purchase INR <input name="minimum" type="number" min="0" value="0" required></label>
+    <label>Expires <input name="expires" type="datetime-local" required></label><label>Uses <input name="max_uses" type="number" min="1" max="5000" required></label>
+    <label>Eligible product ID <input name="product_id" type="number" min="1"></label><label>Eligible category <input name="category" maxlength="100"></label><button>Save coupon</button></form></section>`);
+});
+const manageSupport=act(async(id,form)=>{await api('admin/support/'+id,'PUT',accountForm(form));await experienceAdmin();});
+const moderateReview=act(async(uid,pid,state)=>{await api('admin/reviews/'+uid+'/'+pid+'/'+state,'PUT');await experienceAdmin();});
+const saveCoupon=act(async form=>{
+    const data=accountForm(form);
+    await api('admin/coupons/'+encodeURIComponent(data.code),'PUT',{kind:data.kind,value:Number(data.value)*(data.kind==='fixed'?100:1),
+        minimum_minor:Number(data.minimum)*100,expires:new Date(data.expires).toISOString(),max_uses:Number(data.max_uses),
+        product_id:Number(data.product_id)||null,category:data.category||null,enabled:true});
+    await experienceAdmin();
+});
+const toggleCoupon=act(async button=>{const row=JSON.parse(button.dataset.coupon);await api('admin/coupons/'+encodeURIComponent(row.code),'PUT',{...row,enabled:!row.enabled});await experienceAdmin();});
 const adminPage=act(async()=>{
     const [data,returns,refunds,toolAudit,replacements,analytics,agentRuns]=await Promise.all([
         api('admin/overview'),api('admin/returns'),api('admin/refunds'),api('admin/refund-agent/tools'),
@@ -586,7 +837,7 @@ const adminPage=act(async()=>{
     const categories=[...new Set(data.products.map(product=>product.category))].sort();
     render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Shopora admin</h2>
         <a href="#admin-overview">Overview</a><a href="#admin-inventory">Inventory</a><a href="#admin-orders">Orders</a><a href="#admin-returns">Returns</a>
-        <button onclick="openAssistant('admin')">Admin AI</button><button onclick="qaPage()">QA dashboard</button>
+        <button onclick="openAssistant('admin')">Admin AI</button><button onclick="experienceAdmin()">Customer experience</button><button onclick="qaPage()">QA dashboard</button>
         <button onclick="providerStatus()">Provider usage</button><button onclick="logout()">Sign out</button>
     </aside><div><section id="admin-overview"><h1>Administration</h1>
         <div class="grid admin-stats">

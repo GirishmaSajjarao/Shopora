@@ -459,3 +459,125 @@ def test_regular_chat_sessions_isolate_context_and_ignore_legacy_rows(monkeypatc
     assert c.delete('/api/chat/customer/sessions/'+current,headers=other).status_code==404
     assert c.delete('/api/chat/customer/sessions/'+current,headers=owner).status_code==200
     assert send('customer',owner,current,'after close').status_code==404
+
+
+def test_v22_account_sessions_private_records_and_recovery(monkeypatch):
+    import main
+    import commerce_notices
+    from io import BytesIO
+    from PIL import Image
+
+    def signup(email):
+        credentials={'email':email,'password':'CustomerSecurity123!'}
+        assert c.post('/api/register',json=credentials).status_code==200
+        return credentials
+
+    def login(credentials):
+        return {'Authorization':'Bearer '+c.post('/api/login',json=credentials).json()['token']}
+
+    identity=signup('v22-profile@example.test')
+    owner=login(identity)
+    second=login(identity)
+    other=login(signup('v22-other@example.test'))
+    profile=c.put('/api/account',headers=owner,json={'name':'Ada Test','mobile':'+91 1234567'}).json()
+    assert profile['name']=='Ada Test' and profile['verified'] and profile['created']
+    assert c.get('/api/account',headers=other).json()['name']==''
+    address={'label':'Home','line':'12 Synthetic Street','city':'Demo City','postal':'123456','default':True}
+    saved=c.post('/api/account/addresses',headers=owner,json=address).json()
+    path='/api/account/addresses/'+saved['id']
+    assert c.put(path,headers=other,json=address).status_code==404
+    assert c.delete(path,headers=other).status_code==404
+    assert c.get('/api/account/addresses',headers=owner).json()==[saved]
+    headers={**owner,'Content-Type':'image/png'}
+    assert c.put('/api/account/avatar',headers=headers,content=b'<svg/>').status_code==422
+    image=BytesIO()
+    Image.new('RGB',(20,20),'blue').save(image,format='PNG')
+    assert c.put('/api/account/avatar',headers=headers,content=image.getvalue()).status_code==200
+    assert c.get('/api/account/avatar',headers=owner).content.startswith(bytes.fromhex('ffd8'))
+    assert c.get('/api/account/avatar',headers=other).status_code==404
+    assert c.post('/api/account/viewed/1',headers=owner).json()=={'saved':False}
+    assert c.put('/api/account/preferences',headers=owner,json={'history':True}).status_code==200
+    assert c.post('/api/account/viewed/1',headers=owner).json()=={'saved':True}
+    assert c.get('/api/account/viewed',headers=other).json()==[]
+    assert c.delete('/api/account/viewed',headers=owner).status_code==200
+    assert c.get('/api/account/viewed',headers=owner).json()==[]
+    assert len(c.get('/api/account/security',headers=owner).json()['sessions'])==2
+    assert c.post('/api/account/security/revoke-others',headers=owner).status_code==200
+    assert c.get('/api/account',headers=second).status_code==401
+    assert c.get('/api/account',headers=owner).status_code==200
+
+    sent=[]
+    monkeypatch.setattr(main,'EMAIL_PROVIDER','brevo')
+    monkeypatch.setenv('BREVO_API_KEY','offline-test-only')
+    monkeypatch.setattr(commerce_notices,'send_transactional',lambda target,data:sent.append((target,data)))
+    path='/api/account/security/'
+    accepted=c.post(path+'recovery',json={'email':identity['email']})
+    assert accepted.json()==c.post(path+'recovery',json={'email':'unknown@example.test'}).json()
+    assert len(sent)==1
+    code=sent[0][1]['textContent'].split(': ',1)[1].split('.',1)[0]
+    reset={'email':identity['email'],'code':code,'password':'NewRecoveryPassword123!'}
+    assert c.post(path+'reset',json=reset).status_code==200
+    assert c.post(path+'reset',json=reset).status_code==400
+    assert c.get('/api/account',headers=owner).status_code==401
+    owner=login({'email':identity['email'],'password':reset['password']})
+    payload={'email':'v22-new-email@example.test','current_password':reset['password']}
+    assert c.post(path+'email',headers=owner,json=payload).status_code==200
+    assert c.get('/api/account',headers=owner).json()['email']==identity['email']
+    code=sent[-1][1]['textContent'].split(': ',1)[1].split('.',1)[0]
+    assert c.post(path+'email/verify',headers=owner,json={'code':code}).status_code==200
+    assert c.get('/api/account',headers=owner).status_code==401
+    owner=login({'email':payload['email'],'password':reset['password']})
+    assert c.get('/api/account/export',headers=owner).json()['account']['email']==payload['email']
+
+
+def test_v22_coupon_receipt_reviews_ticket_and_notifications():
+    def auth(email,register=False):
+        payload={'email':email,'password':'ShoporaDemo123!'}
+        if register:
+            assert c.post('/api/register',json=payload).status_code==200
+        return {'Authorization':'Bearer '+c.post('/api/login',json=payload).json()['token']}
+    owner=auth('v22-shop-owner@example.test',True)
+    other=auth('v22-shop-other@example.test',True)
+    admin=auth('admin@shopora.local')
+    data={'kind':'percent','value':10,'max_uses':1,'expires':'2090-01-01T00:00:00Z',
+          'minimum_minor':100,'product_id':1}
+    code='/api/admin/coupons/TEST-V22'
+    assert c.put(code,headers=other,json=data).status_code==403
+    assert c.put(code,headers=admin,json=data).status_code==200
+    assert c.post('/api/cart',headers=owner,json={'pid':1,'qty':1}).status_code==200
+    quote=c.get('/api/checkout/quote?coupon=TEST-V22',headers=owner).json()
+    line=quote['lines']['1']
+    assert line['coupon_discount']==line['gross']//10
+    purchase={'address':'Synthetic coupon address','coupon':'TEST-V22','idempotency_key':'v22-auto-check'}
+    result=c.post('/api/checkout',headers=owner,json=purchase).json()
+    assert result['captured_minor']==quote['total']
+    assert c.post('/api/checkout',headers=owner,json=purchase).json()==result
+    oid=result['id']
+    path=f'/api/account/orders/{oid}/receipt'
+    assert c.get(path,headers=owner).content.startswith(b'%PDF')
+    assert c.get(path,headers=other).status_code==404
+    assert c.put(f'/api/admin/orders/{oid}',headers=admin,json={'status':'Delivered'}).status_code==200
+    refund=c.post('/api/refunds',headers=owner,json={'order_id':oid,'reason':'damaged','items':[{'product_id':1,'quantity':1}],
+                                                   'idempotency_key':'v22-coupon-refund'}).json()
+    assert refund['amount_minor']==result['captured_minor']
+    reviews='/api/account/reviews/1'
+    review={'stars':4,'text':'Synthetic verified review only'}
+    assert c.put(reviews,headers=other,json=review).status_code==403
+    assert c.put(reviews,headers=owner,json=review).json()['state']=='pending'
+    queue=c.get('/api/admin/reviews',headers=admin).json()
+    reviewed=next(row for row in queue if row['body']==review['text'])
+    assert c.put(f"/api/admin/reviews/{reviewed['uid']}/1/approved",headers=admin).status_code==200
+    assert c.get('/api/products/1/reviews').json()['average']==4
+    assert c.post('/api/account/alerts/1',headers=owner,json={'kind':'price_drop'}).status_code==200
+    alert=c.get('/api/account/alerts',headers=owner).json()[0]
+    assert c.get('/api/account/alerts',headers=other).json()==[]
+    assert c.delete('/api/account/alerts/'+alert['id'],headers=owner).status_code==200
+    ticket=c.post('/api/account/tickets',headers=owner,json={'subject':'Synthetic support','description':'Synthetic test message'}).json()
+    assert c.put('/api/admin/support/'+ticket['id'],headers=other,json={'status':'resolved'}).status_code==403
+    assert c.put('/api/admin/support/'+ticket['id'],headers=admin,json={'status':'resolved','reply':'Complete'}).status_code==200
+    notifications=c.get('/api/account/notifications',headers=owner).json()
+    assert notifications['unread']>=3
+    key=notifications['items'][0]['id']
+    assert c.post('/api/account/notifications/'+key+'/read',headers=other).status_code==404
+    assert c.post('/api/account/notifications/read',headers=owner).status_code==200
+    assert c.get('/api/account/notifications',headers=owner).json()['unread']==0
