@@ -26,7 +26,7 @@ LEGACY = (
     ('deepeval','deepeval'), ('ragas','ragas'), ('playwright','browser'), ('pytest','pytest'),
 )
 FIELDS = ('framework','metric','dataset','execution','provider','model','evaluation_mode','execution_id',
-          'created','outcome','duration','passed','failed','controls','score','title','search','cohort')
+          'created','outcome','duration','passed','failed','controls','controls_failed','score','title','search','cohort')
 ENVIRONMENTS = {'direct','direct_render','github_actions','local_worker','offline'}
 
 
@@ -44,22 +44,19 @@ def summary(rid, created, data):
     if execution not in ENVIRONMENTS:
         execution=''
     checks=[case for case in data.get('checks',[]) if isinstance(case,dict)]
-    passed=failed=controls=0
+    passed=failed=controls=controls_failed=0
     scores=[]
     for case in checks:
         if case.get('status') in ('skipped','cancelled','unsupported'):
             continue
-        if case.get('expected_pass') is False:
-            if case.get('status') in ('execution_error','provider_error'):
-                failed+=1
-            elif case.get('passed') is True:
-                failed+=1
-            elif case.get('passed') is False:
-                passed+=1
+        negative=(case.get('expected_pass') is False or
+                  (framework=='promptfoo-offline' and case.get('assertion_passed') is False
+                   and case.get('passed') is True))
+        if negative:
             controls+=1
+            if case.get('status') in ('execution_error','provider_error') or case.get('passed') is True and case.get('expected_pass') is False:
+                controls_failed+=1
             continue
-        if framework=='promptfoo-offline' and case.get('assertion_passed') is False and case.get('passed') is True:
-            controls+=1
         if case.get('passed') is True:
             passed+=1
         elif case.get('passed') is False or case.get('status') in ('execution_error','provider_error'):
@@ -68,7 +65,7 @@ def summary(rid, created, data):
             scores.append(case['score'])
     job=data.get('job_status')
     outcome=(job if job in ('running','queued','failed','cancelled','interrupted') else
-             'failed' if failed else 'passed' if passed else 'unknown')
+             'failed' if failed or controls_failed else 'passed' if passed or controls else 'unknown')
     title=' — '.join(filter(None,(LABELS[framework],metric.replace('_',' ').title(),f'Report #{rid}')))
     cohort=hashlib.sha256(json.dumps([
         data.get('provider'), data.get('model'), data.get('framework_version'), data.get('embedding_model'),
@@ -79,7 +76,7 @@ def summary(rid, created, data):
             'execution':execution,'provider':str(data.get('provider') or ''),'model':str(data.get('model') or ''),
             'evaluation_mode':str(data.get('evaluation_mode') or ''),'execution_id':str(data.get('execution_id') or ''),
             'created':str(created),'outcome':outcome,'duration':data['duration_ms'] if finite(data.get('duration_ms')) else None,
-            'passed':passed,'failed':failed,'controls':controls,'score':mean(scores) if scores else None,
+            'passed':passed,'failed':failed,'controls':controls,'controls_failed':controls_failed,'score':mean(scores) if scores else None,
             'title':title,'cohort':cohort,'search':' '.join((title,source,metric,str(data.get('dataset') or ''),str(data.get('model') or ''),
                                             str(data.get('execution_id') or ''))).casefold()}
 
@@ -151,7 +148,7 @@ def install(m):
               dataset TEXT NOT NULL,execution TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,
               evaluation_mode TEXT NOT NULL,execution_id TEXT NOT NULL,created TEXT NOT NULL,outcome TEXT NOT NULL,
               duration DOUBLE PRECISION,passed INTEGER NOT NULL,failed INTEGER NOT NULL,controls INTEGER NOT NULL,
-              score DOUBLE PRECISION,title TEXT NOT NULL,search TEXT NOT NULL,cohort TEXT NOT NULL)""")
+              controls_failed INTEGER NOT NULL,score DOUBLE PRECISION,title TEXT NOT NULL,search TEXT NOT NULL,cohort TEXT NOT NULL)""")
         m.run(c,'CREATE INDEX IF NOT EXISTS qa_report_framework_created ON qa_report_index(framework,created,rid)')
         m.run(c,'CREATE INDEX IF NOT EXISTS qa_report_created ON qa_report_index(created,rid)')
         m.run(c,"""CREATE TABLE IF NOT EXISTS qa_report_annotations(

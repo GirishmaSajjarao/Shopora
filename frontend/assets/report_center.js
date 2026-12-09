@@ -253,7 +253,7 @@ const openQaReport=act(async id=>{
         Framework:reportState.data?.labels[r.framework]||r.framework,Version:report.framework_version,Metric:r.metric,
         Dataset:r.dataset,Environment:asReportLabel('execution',r.execution),Provider:r.provider,Model:r.model,
         'Embedding model':report.embedding_model,Score:r.score==null?'':reportScore(r.score),Duration:reportDuration(r.duration),
-        'Case counts':r.passed+' passed · '+r.failed+' failed · '+r.controls+' negative controls',
+        'Case counts':r.passed+' passed · '+r.failed+' failed · '+r.controls+' negative controls ('+r.controls_failed+' failed)',
         Attempts:job?.attempts??report.attempt,Status:job?.state,Error:job?.error
     }).filter(([,value])=>value!=null&&value!=='').map(([key,value])=>`<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
     ${/^\d+$/.test(r.execution_id)?`<p><a href="https://github.com/GirishmaSajjarao/Shopora/actions/runs/${r.execution_id}">GitHub execution run</a></p>`:''}
@@ -307,6 +307,9 @@ function renderReportAnalytics(data){
     };
     const totals=(rows,key)=>Object.entries(rows.reduce((acc,row)=>{acc[row[key]||'unrecorded']=(acc[row[key]||'unrecorded']||0)+row.count;return acc;},Object.create(null)))
         .map(([label,count])=>({label,count}));
+    const completed=data.cloud.find(row=>row.state==='completed')?.count||0;
+    const terminal=data.cloud.filter(row=>['completed','failed','timed_out'].includes(row.state))
+        .reduce((total,row)=>total+row.count,0);
     $('reportAnalytics').innerHTML=`<div class="report-cards">
       ${meters('Runs by date',data.timeline,'count',row=>row.day)}
       ${meters('Average duration by date',data.timeline.filter(row=>row.duration!=null),'duration',row=>row.day,reportDuration)}
@@ -315,6 +318,7 @@ function renderReportAnalytics(data){
       ${meters('Frameworks',totals(data.distribution,'framework'),'count',row=>reportState.data.labels[row.label]||row.label)}
       ${meters('Execution environments',totals(data.distribution,'execution'),'count',row=>asReportLabel('execution',row.label))}
       ${meters('Comparable score trend',data.trend,'score',row=>'#'+row.rid,reportScore)}
+      ${meters('Cloud success rate',terminal?[{label:'Completed among completed, failed and timed out',rate:100*completed/terminal}]:[],'rate',row=>row.label,value=>value.toFixed(1)+'%')}
       ${meters('Cloud job states · all time',data.cloud,'count',row=>row.state)}
       ${meters('Cloud retries · all time',data.cloud,'retries',row=>row.state)}
       ${meters('Average queue wait · all time',data.cloud.filter(row=>row.queue_seconds!=null),'queue_seconds',
