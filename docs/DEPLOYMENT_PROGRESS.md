@@ -37,3 +37,9 @@ The Quality Lab adds a bounded evaluation queue and 54 synthetic cases. The Retu
 V2 started from the verified `shopora-core-stable` tag and the `feature/agentic-refunds-cloud-worker` branch.
 
 V2 commit `cf30546` passed main CI and is live on Render Free. Same-commit deploy `dep-dcc6roafngtc73dmtaa0` preserved production records, an existing authenticated session, and both GitHub-hosted evaluation reports. See the final validation report for release limits and verified test results. [Final validation](FINAL_VALIDATION_REPORT.md)
+
+## V2.1 deployment
+
+The feature branch passed Linux CI before main was fast-forwarded to `abcbb42`. Existing Render auto-deployment brought `dep-dccese942hec73eed12g` live. The service continued using Neon PostgreSQL, Groq and Brevo. Main Offline tests and GitHub Pages both completed successfully. [Main CI](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48240178073) · [Pages](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48240178140)
+
+Same-commit restart `dep-dccf1ptbedkc73dvqjog` preserved 19 PostgreSQL tables, the existing administrator session and verified independent reports 26–28. The release tag points to the previously tested runtime commit. [Final validation](FINAL_VALIDATION_REPORT.md)

@@ -37,3 +37,7 @@ The V2 cloud worker uses the same pinned native framework. Cloud evidence is rec
 ### V2 independent-runner validation
 
 DeepEval 3.7.8 executed on a GitHub-hosted runner and stored production report 21. Real Groq judgments scored the two faithfulness controls 1.00 and 0.00 as expected. The report remained available with CSV, Excel, PDF, and JSON exports. [GitHub run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157245646)
+
+### V2.1 production controls
+
+Report 27 scored the risk explanation controls EV-55 and EV-56 at 1.00 and 0.00 respectively, against the existing 0.70 threshold. The intentionally unsupported fraud claim was correctly rejected. Report 26 verified deterministic Tool Correctness after a real interrupted worker attempt and natural lease expiry. [Risk controls](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48241124558) · [Recovered tool correctness](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48240981064)

@@ -32,3 +32,7 @@ The V2 cloud worker installs FastEmbed and the pinned Ragas framework in its Git
 ### V2 independent-runner validation
 
 Ragas 0.2.15 executed on a GitHub-hosted runner and stored production report 22. Answer correctness scored 1.00 using Groq and CPU FastEmbed with `BAAI/bge-small-en-v1.5`. The report remained available with CSV, Excel, PDF, and JSON exports. [GitHub run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48157665534)
+
+### V2.1 production evaluation
+
+Report 28 used the independent GitHub worker to evaluate answer correctness on EV-01. The genuine Groq judge and CPU FastEmbed returned 1.00. Evaluation took 19.65 seconds and peaked at 526.0 MiB. All four exports worked over the public API. [V2.1 Ragas run](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48241329897)

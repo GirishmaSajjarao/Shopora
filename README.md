@@ -112,3 +112,7 @@ Shopora runs on Render Free with Neon PostgreSQL, Groq and Brevo. V2 adds a demo
 ## V2.1 return and replacement workflow
 
 The Returns Center supports evidence on eligible damage, defect and wrong-item claims, discounted and taxed refund quotes, simulated replacements, and status for branded Brevo messages. The administrator dashboard includes refund analytics and redacted agent run metrics. [Completion matrix](docs/SHOPORA_V21_COMPLETION_MATRIX.md)
+
+### Demonstration limits
+
+Evidence uses private PostgreSQL storage capped at 24 MiB across this demonstration. Replacements reserve stock and record simulated tracking. The deployment uses the existing free-tier services, and payments, refunds and fulfillment remain simulated. See the final validation report for the verified deployment identifiers and hosted evaluation runs. [Final validation](docs/FINAL_VALIDATION_REPORT.md)

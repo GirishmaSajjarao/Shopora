@@ -31,3 +31,7 @@
 ## V2
 
 Added tool-calling refund assistance, simulated payment and refund accounting, approval-bound proposals, and an independent GitHub Actions evaluation workflow.
+
+## Shopora V2.1
+
+The release adds private photo evidence, stock-checked simulated replacements, exact discounted and taxed refunds, pre-dispatch cancellation, cited policy retrieval, administrator analytics, and a persistent branded Brevo outbox. These changes add tables without deleting the V2 ledger or Quality Lab history. The prior V2 stable tag remains available for rollback.
