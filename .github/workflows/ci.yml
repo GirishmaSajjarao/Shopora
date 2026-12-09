@@ -36,6 +36,15 @@ jobs:
             python -m pytest -q -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function \
               /app/offline_tests/test_promptfoo.py /app/offline_tests/test_retrieval.py \
               /app/offline_tests/regression_suite.py'
+      - name: Exercise isolated cloud suite adapters without provider access
+        run: |
+          for suite in promptfoo-offline pytest browser; do
+            printf '{"framework":"%s","metric":"suite","dataset":"suite","case_ids":"[]","provider":"groq","model":"openai/gpt-oss-20b"}' "$suite" |
+            docker run --rm -i --network none -e CHROMIUM_PATH=/usr/bin/chromium \
+              --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
+              shopora-ci-backend python /workspace/backend/evaluation_worker.py --child > "$RUNNER_TEMP/shopora-$suite.json"
+            python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["checks"] and all(c["passed"] for c in r["checks"]), r["checks"]; print(r["framework"], len(r["checks"]), "passed")' "$RUNNER_TEMP/shopora-$suite.json"
+          done
       - name: Run offline Playwright storefront checks
         run: |
           docker run --rm --network none \

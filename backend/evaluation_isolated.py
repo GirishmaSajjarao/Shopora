@@ -75,7 +75,9 @@ def run(job):
     else:
         version=importlib.metadata.version('playwright' if suite=='browser' else 'pytest')
     return {'type':suite+' evaluation','suite':suite,'framework':suite,'framework_version':version,
-            'dataset':'bundled_shopora_acceptance','execution':'github_actions','execution_id':os.getenv('GITHUB_RUN_ID'),
+            'dataset':'bundled_shopora_acceptance',
+            'execution':'github_actions' if os.getenv('GITHUB_ACTIONS')=='true' else 'local_worker',
+            'execution_id':os.getenv('GITHUB_RUN_ID'),
             'evaluation_mode':'live_response_assertions' if live else 'offline_assertions',
             'provider':job['provider'] if live else None,'model':job['model'] if live else None,
             'duration_ms':round((time.monotonic()-start)*1000),'checks':checks}
