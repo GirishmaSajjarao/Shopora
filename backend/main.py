@@ -634,7 +634,7 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
     data=json.loads(r[0]['results']); records=[['Run ID','Created','Test','Passed','Duration ms','Type','Expected','Actual','Test latency ms','Status','HTTP status','Metric','Score','Threshold','Reason']]+[[rid,r[0]['created'],x['name'],str(x['passed']),data['duration_ms'],data['type'],x.get('expected',''),x.get('actual',''),x.get('latency_ms',''),x.get('status','provider_error' if str(x.get('actual','')).startswith('Provider error:') else 'passed' if x['passed'] else 'failed'),x.get('http_status',''),x.get('metric',''),x.get('score',''),x.get('threshold',''),x.get('reason','')] for x in data['checks']]
     if data.get('framework'):
         metadata = ['framework', 'framework_version', 'dataset', 'provider', 'model', 'execution',
-                    'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_provider', 'embedding_model']
+                    'evaluation_mode', 'definition', 'worker_peak_mib', 'embedding_provider', 'embedding_model', 'execution_id']
         records[0].extend(key.replace('_',' ').title() for key in metadata)
         records[0].extend(['Tokens', 'Judge Requests', 'Expected Control Pass'])
         for row, check in zip(records[1:], data['checks']):
@@ -665,8 +665,11 @@ def export_qa(rid:int,fmt:str,u=Depends(admin)):
         table=Table([[Paragraph(escape(str(r[i])[:700]+(" [see CSV]" if len(str(r[i]))>700 else "")),small) for i in (2,9,6,7,8)] for r in records],colWidths=[110,70,85,170,45],repeatRows=1);table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#25345b')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('BOTTOMPADDING',(0,0),(-1,-1),10),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.whitesmoke,colors.white])]))
         evaluation_header = []
         if data.get('framework'):
-            details = f"{data['framework']} {data['framework_version']} | {data['provider']} / {data['model']} | {data['dataset']} | {data['execution']}"
-            evaluation_header = [Paragraph(escape(details), small), Paragraph(escape(data['definition']), small)]
+            fields=[f"{data['framework']} {data.get('framework_version') or ''}".strip(),
+                    data.get('provider'), data.get('model'), data.get('dataset'), data.get('execution')]
+            evaluation_header=[Paragraph(escape(' | '.join(str(value) for value in fields if value)),small)]
+            if data.get('definition'):
+                evaluation_header.append(Paragraph(escape(str(data['definition'])),small))
         SimpleDocTemplate(buf).build([Paragraph('SHOPORA | Quality assurance',styles['Title']),Paragraph(f'Run {rid} · {r[0]["created"]}',styles['Normal']),Paragraph(data['type'],styles['Normal']),*evaluation_header,Spacer(1,20),table,Spacer(1,20),Paragraph(f'Duration: {data["duration_ms"]} ms',styles['Normal'])]);mime='application/pdf'
     else:raise HTTPException(400,'Unsupported format')
     buf.seek(0);return StreamingResponse(buf,media_type=mime,headers={'Content-Disposition':f'attachment; filename="shopora-qa-{rid}.{fmt}"'})

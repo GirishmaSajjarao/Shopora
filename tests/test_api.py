@@ -632,3 +632,19 @@ def test_quality_lab_cloud_fixed_suite_authorization(monkeypatch):
     assert c.post(endpoint,headers=admin,json={'framework':'browser'}).status_code==409
     with main.db() as conn:
         main.run(conn,"UPDATE evaluation_jobs SET state='failed' WHERE id=:id",id=job.json()['id'])
+
+
+def test_worker_suite_export_with_optional_model_metadata():
+    import json
+    import main
+    credentials={'email':'admin@shopora.local','password':'ShoporaDemo123!'}
+    admin={'Authorization':'Bearer '+c.post('/api/login',json=credentials).json()['token']}
+    report={'type':'promptfoo-offline evaluation','duration_ms':10,'framework':'promptfoo-offline',
+            'framework_version':'0.125.1','dataset':'bundled_shopora_acceptance','execution':'github_actions',
+            'execution_id':'42','provider':None,'model':None,
+            'checks':[{'name':'Native assertion','expected':'pass','actual':'pass','passed':True}]}
+    with main.db() as conn:
+        rid=main.run(conn,'INSERT INTO qa(results) VALUES(:data) RETURNING id',data=json.dumps(report)).scalar_one()
+    for fmt,magic in [('pdf',b'%PDF'),('xlsx',b'PK'),('csv',bytes.fromhex('efbbbf')),('json',b'{')]:
+        response=c.get(f'/api/admin/qa/{rid}/export/{fmt}',headers=admin)
+        assert response.status_code==200 and response.content.startswith(magic)
