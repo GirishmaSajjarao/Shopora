@@ -581,3 +581,33 @@ def test_v22_coupon_receipt_reviews_ticket_and_notifications():
     assert c.post('/api/account/notifications/'+key+'/read',headers=other).status_code==404
     assert c.post('/api/account/notifications/read',headers=owner).status_code==200
     assert c.get('/api/account/notifications',headers=owner).json()['unread']==0
+
+
+def test_v22_product_alerts_fire_once_and_anonymization_requires_consent():
+    def headers(email,signup=False):
+        login={'email':email,'password':'ShoporaDemo123!'}
+        if signup:
+            assert c.post('/api/register',json=login).status_code==200
+        return {'Authorization':'Bearer '+c.post('/api/login',json=login).json()['token']}
+    owner=headers('v22-alert@example.test',True)
+    admin=headers('admin@shopora.local')
+    original={'name':'Synthetic alert fixture','category':'Electronics','price':100,'stock':0,'description':'Test fixture'}
+    pid=c.post('/api/admin/products',headers=admin,json=original).json()['id']
+    for kind in ('price_drop','back_in_stock'):
+        assert c.post(f'/api/account/alerts/{pid}',headers=owner,json={'kind':kind}).status_code==200
+    updated={**original,'price':90,'stock':1}
+    for _ in range(2):
+        assert c.put(f'/api/admin/products/{pid}',headers=admin,json=updated).status_code==200
+    assert c.get('/api/account/alerts',headers=owner).json()==[]
+    inbox=c.get('/api/account/notifications',headers=owner).json()['items']
+    assert sum(row['title']=='Price drop alert' for row in inbox)==1
+    assert sum(row['title']=='Back in stock' for row in inbox)==1
+    uid=c.get('/api/account',headers=owner).json()['id']
+    route=f'/api/admin/customers/{uid}/anonymize'
+    confirmation={'confirmation':'ANONYMIZE REQUESTED ACCOUNT'}
+    assert c.post(route,headers=admin,json=confirmation).status_code==409
+    assert c.post('/api/account/removal',headers=owner,json={'confirmation':'DELETE MY ACCOUNT'}).status_code==200
+    assert c.post(route,headers=owner,json=confirmation).status_code==403
+    assert c.post(route,headers=admin,json=confirmation).json()=={'status':'completed'}
+    assert c.get('/api/account',headers=owner).status_code==401
+    assert c.post(route,headers=admin,json=confirmation).status_code==409

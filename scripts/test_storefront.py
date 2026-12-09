@@ -53,7 +53,8 @@ def verify_storefront(api, otp, output, base):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv('SHOPORA_TEST_CHROMIUM','/usr/bin/chromium'),headless=True,
             args=['--no-sandbox','--disable-dev-shm-usage','--no-proxy-server'])
-        page = browser.new_page(viewport={'width': 1440, 'height': 950}, accept_downloads=True)
+        context = browser.new_context(viewport={'width':1440,'height':950},accept_downloads=True)
+        page = context.new_page()
         observe(page)
         page.goto(base, wait_until='domcontentloaded')
         expect(page.get_by_role('heading', name='Find your next favourite.')).to_be_visible()

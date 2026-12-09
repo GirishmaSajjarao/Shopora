@@ -57,6 +57,8 @@ def install(m):
         m.run(c,f"""CREATE TABLE IF NOT EXISTS customer_profiles(
               uid INTEGER PRIMARY KEY REFERENCES users(id), name TEXT NOT NULL DEFAULT '',
               mobile TEXT NOT NULL DEFAULT '', created TEXT, avatar {binary})""")
+        m.run(c,'CREATE TABLE IF NOT EXISTS avatar_storage_guard(id INTEGER PRIMARY KEY)')
+        m.run(c,'INSERT INTO avatar_storage_guard VALUES(1) ON CONFLICT(id) DO NOTHING')
         m.run(c,"""CREATE TABLE IF NOT EXISTS customer_addresses(
               id TEXT PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id), data TEXT NOT NULL, is_default INTEGER NOT NULL)""")
         m.run(c,"CREATE UNIQUE INDEX IF NOT EXISTS account_default_address ON customer_addresses(uid) WHERE is_default=1")
@@ -115,6 +117,11 @@ def install(m):
         if len(picture)>200_000:
             raise HTTPException(413,'Choose a smaller profile portrait')
         with m.db() as c:
+            m.run(c,'UPDATE avatar_storage_guard SET id=id WHERE id=1')
+            storage=m.run(c,'SELECT coalesce(sum(length(avatar)),0) FROM customer_profiles WHERE uid!=:uid',
+                          uid=u['id']).scalar_one()
+            if storage+len(picture)>12*1024*1024:
+                raise HTTPException(503,'Profile photo storage is full')
             m.run(c,"INSERT INTO customer_profiles(uid,avatar) VALUES(:uid,:avatar) "
                   "ON CONFLICT(uid) DO UPDATE SET avatar=excluded.avatar",uid=u['id'],avatar=picture)
         return {'saved':True}

@@ -94,10 +94,11 @@ def install(m):
         from commerce_notices import send_transactional
         title='Password recovery' if kind=='reset' else 'Confirm your new email'
         try:
+            m.reserve_otp_delivery()
             send_transactional(target,{'subject':'Shopora | '+title,
                 'textContent':f'{title}. Enter this code in Shopora within 15 minutes: {code}. '
                               'Ignore this email if you did not request it.'})
-        except OSError:
+        except (OSError,HTTPException):
             return
 
     @m.app.get('/api/account/security')
