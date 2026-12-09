@@ -29,7 +29,13 @@ def run_browser(m, identities, emit):
         def customer():
             home();auth(*identities['customer']);expect(page.locator('#products article').first).to_be_visible();expect(page.locator('#email')).to_have_count(0)
         def profile():
-            page.get_by_role('button',name='Profile',exact=True).click();page.get_by_role('button',name='My profile',exact=True).click();expect(page.get_by_role('heading',name='My profile')).to_be_visible();expect(page.locator('#view')).to_contain_text(identities['customer'][0]);home()
+            page.get_by_role('button', name='Profile', exact=True).click()
+            page.get_by_role('button', name='My profile', exact=True).click()
+            expect(page.get_by_role('heading', name='Personal information')).to_be_visible()
+            expect(page.get_by_role('heading', name='My account')).to_be_visible()
+            expect(page.locator('#view')).to_contain_text(identities['customer'][0])
+            expect(page.get_by_label('Full name')).to_be_visible()
+            home()
         def wishlist():
             search();page.get_by_role('button',name='Save to wishlist').first.click();expect(page.locator('#notice')).to_have_text('Wishlist updated');page.get_by_role('button',name='Wishlist',exact=True).click();expect(page.locator('#view')).to_contain_text('AeroBook Laptop')
         def cart():
