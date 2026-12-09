@@ -15,3 +15,5 @@
 ## Deployment limits
 
 The demo uses free-tier infrastructure, clock-limited regular chat sessions, a private account-history preference, manual review of removal requests, and simulated transactions. Historic tracking events and registration dates are displayed only when recorded. Review summaries require three approved reviews. Inventory alerts are one-shot subscriptions and are triggered by the supported product-edit event.
+
+The V2.2 production runtime is `471ee7d`. Live Chromium verified administrator-to-customer isolation with real Groq responses. PostgreSQL and SQLite tests passed and a same-commit Render restart preserved 31 table fingerprints. Independent hosted DeepEval and Ragas regressions passed. Real Brevo delivery for OTP and recovery remains unverified, so the stable tag remains pending. [Final validation report](FINAL_VALIDATION_REPORT.md)
