@@ -17,10 +17,29 @@ My Orders used the V1 whole-order form even when an order already had a modern p
 
 | Area | Current scope |
 | --- | --- |
-| Existing Quality Lab | The stable report center remains in place. Job totals and execution state are displayed separately from evaluation outcome. Additional grouping and analytics refinements are outstanding. |
-| Orders | Server pagination and authorized on-demand details are implemented. Amount and department filters, additional view modes and order exports are outstanding. |
-| Returns | The wrong-item route and categorized sections are implemented. The full evidence wizard and deeper refund operations workspace are outstanding. |
+| Existing Quality Lab | The stable report center remains in place. Job totals and execution state are displayed separately from evaluation outcome. Queued jobs with a previous attempt count as pending retries. Additional grouping and analytics refinements are outstanding. |
+| Orders | Server pagination and authorized on-demand details are implemented. Amount and department filters and a bounded administrator CSV export are implemented. Additional view modes and order analytics are outstanding. |
+| Returns | The wrong-item route and categorized sections are implemented. The return wizard preserves item selection, reason and note through preview and approval submission. Evidence is attached to a pending proposal using the existing private upload route. Server-side refund pagination and complete details remain outstanding. |
 | Customers | The directory, allowlisted detail and account actions are implemented. The aggregate analytics view and minimized CSV are implemented. Additional cohort views and fine-grained filters are outstanding. |
 | Release | This feature branch requires Linux regression, staged PostgreSQL migration and authenticated production acceptance before release promotion. |
 
 The premium stable tag is gated on the mandatory acceptance criteria.
+
+
+## Data flow
+
+~~~mermaid
+flowchart LR
+    Customer --> OwnedOrders[Owned order queries]
+    OwnedOrders --> ReturnWizard
+    ReturnWizard --> Quote[Existing refund quote]
+    Quote --> Proposal[Versioned proposal]
+    Admin --> Directory[Customer directory]
+    Directory --> AccountActions[Audited account actions]
+    AccountActions --> Revocation[Session revocation]
+    Admin --> Approval[Existing approval queue]
+    Proposal --> Approval
+    Approval --> Ledger[Simulated ledger]
+~~~
+
+The directory and order listings return bounded pages. Individual detail requests enforce role or ownership before loading related records. The account migration is additive and leaves existing account history intact. The GitHub PostgreSQL job seeds the verified stable version in an isolated service and starts the current version against those same test records.

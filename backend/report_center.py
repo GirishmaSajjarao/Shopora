@@ -239,7 +239,7 @@ def install(m):
             global_counts=m.rows(c,'SELECT outcome,execution,count(*) AS count,sum(passed) AS passed,sum(failed) AS failed '
                                 'FROM qa_report_index GROUP BY outcome,execution')
             latest=m.run(c,'SELECT max(created) FROM qa_report_index').scalar_one()
-            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT state FROM evaluation_jobs "
+            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT CASE WHEN state='queued' AND attempts>0 THEN 'retry_pending' ELSE state END AS state FROM evaluation_jobs "
                        "UNION ALL SELECT status FROM qa_jobs) AS executions GROUP BY state")
             timeline=m.rows(c,'SELECT substr(i.created,1,10) AS day,count(*) AS count,avg(i.duration) AS duration,'
                            'sum(i.passed) AS passed,sum(i.failed) AS failed'+source+where+

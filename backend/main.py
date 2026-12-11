@@ -418,7 +418,7 @@ def orders(u=Depends(user)):
     with db() as c:
         return rows(c, 'SELECT o.*,r.state AS return_state,r.refund_amount,p.id AS payment_id,p.state AS payment_state FROM orders o '
                     'LEFT JOIN order_returns r ON r.order_id=o.id LEFT JOIN payments p ON p.order_id=o.id WHERE o.uid=:u ORDER BY o.id DESC', u=u['id'])
-def order_page(owner, search, state, payment, start, end, sort, page):
+def order_page(owner, search, state, payment, start, end, sort, page, minimum=None, maximum=None, department="", size=12):
     source=(' FROM orders o LEFT JOIN payments p ON p.order_id=o.id '
             'LEFT JOIN order_returns r ON r.order_id=o.id JOIN users u ON u.id=o.uid')
     filters=[]
@@ -439,16 +439,30 @@ def order_page(owner, search, state, payment, start, end, sort, page):
         if value:
             params[key]=value
             filters.append(condition)
+    if minimum is not None:
+        filters.append('o.total>=:minimum')
+        params['minimum']=minimum
+    if maximum is not None:
+        filters.append('o.total<=:maximum')
+        params['maximum']=maximum
+    if department:
+        if POSTGRES:
+            filters.append("EXISTS (SELECT 1 FROM jsonb_array_elements(CAST(o.items AS jsonb)) AS item WHERE item->>'category'=:department)")
+        else:
+            filters.append("EXISTS (SELECT 1 FROM json_each(o.items) AS item WHERE json_extract(item.value,'$.category')=:department)")
+        params['department']=department
+    if (start and end and start>end) or (minimum is not None and maximum is not None and minimum>maximum):
+        raise HTTPException(422,'Enter a valid filter range')
     where=' WHERE '+' AND '.join(filters) if filters else ''
     order={'newest':'o.id DESC','oldest':'o.id ASC','high':'o.total DESC,o.id DESC','low':'o.total ASC,o.id DESC'}[sort]
     with db() as c:
         total=run(c,'SELECT count(*)'+source+where,**params).scalar_one()
-        last=max(1,(total+11)//12)
+        last=max(1,(total+size-1)//size)
         page=min(last,page)
         customer='o.uid AS customer_id,' if owner is None else ''
         records=rows(c,f'SELECT o.id,o.total,o.status,o.created,{customer}o.items,'
-                     'p.state AS payment_state,r.state AS return_state'+source+where+
-                     f' ORDER BY {order} LIMIT 12 OFFSET :offset',offset=(page-1)*12,**params)
+                     'p.state AS payment_state,p.captured AS captured_minor,r.state AS return_state'+source+where+
+                     f' ORDER BY {order} LIMIT :size OFFSET :offset',size=size,offset=(page-1)*size,**params)
         scope=' WHERE o.uid=:owner' if owner is not None else ''
         stats=rows(c,'SELECT o.status,p.state AS payment_state,count(*) AS count'+source+scope+
                    ' GROUP BY o.status,p.state',owner=owner)
@@ -463,12 +477,17 @@ def order_detail(order_id, owner):
     extra=' AND o.uid=:owner' if owner is not None else ''
     with db() as c:
         found=rows(c,'SELECT o.id,o.uid,o.total,o.status,o.items,o.address,o.created,p.id AS payment_id,'
-                   'p.state AS payment_state,p.captured AS captured_minor,p.refunded AS refunded_minor,r.state AS return_state '
+                   'p.state AS payment_state,p.method AS payment_method,p.captured AS captured_minor,p.refunded AS refunded_minor,r.state AS return_state '
                    'FROM orders o LEFT JOIN payments p ON p.order_id=o.id '
                    'LEFT JOIN order_returns r ON r.order_id=o.id WHERE o.id=:id'+extra,id=order_id,owner=owner)
         if not found:
             raise HTTPException(404,'Order not found')
         result=found[0]
+        result['returnable']=rows(c,"SELECT i.product_id,i.quantity,i.returned,"
+                                  "i.quantity-i.returned-coalesce((SELECT sum(ri.quantity) FROM replacement_items ri "
+                                  "JOIN replacement_requests rr ON rr.id=ri.request_id WHERE rr.order_id=i.order_id "
+                                  "AND rr.state<>'REJECTED' AND ri.product_id=i.product_id),0) AS remaining "
+                                  "FROM payment_items i WHERE i.order_id=:id",id=order_id)
         result['tracking']=rows(c,'SELECT status,stamp FROM order_tracking WHERE order_id=:id ORDER BY stamp',id=order_id)
         result['refunds']=rows(c,'SELECT id,state,created FROM refund_requests WHERE order_id=:id ORDER BY created DESC',id=order_id)
         result['replacements']=rows(c,'SELECT id,state FROM replacement_requests WHERE order_id=:id',id=order_id)
@@ -481,21 +500,44 @@ def order_detail(order_id, owner):
 def customer_order_page(q:str=Query('',max_length=120),status:str=Query('',max_length=40),payment:str=Query('',max_length=30),
                         start:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
                         end:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
-                        sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),u=Depends(user)):
-    return order_page(u['id'],q,status,payment,start,end,sort,page)
+                        sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),
+                        minimum:int|None=Query(None,ge=0),maximum:int|None=Query(None,ge=0),
+                        department:str=Query('',max_length=100),u=Depends(user)):
+    return order_page(u['id'],q,status,payment,start,end,sort,page,minimum,maximum,department)
 
 
 @app.get('/api/admin/order-center')
 def admin_order_page(q:str=Query('',max_length=120),status:str=Query('',max_length=40),payment:str=Query('',max_length=30),
                      start:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
                      end:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
-                     sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),u=Depends(admin)):
-    return order_page(None,q,status,payment,start,end,sort,page)
+                     sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),
+                     minimum:int|None=Query(None,ge=0),maximum:int|None=Query(None,ge=0),
+                     department:str=Query('',max_length=100),u=Depends(admin)):
+    return order_page(None,q,status,payment,start,end,sort,page,minimum,maximum,department)
 
 
 @app.get('/api/account/order-center/{order_id}')
 def customer_order_detail(order_id:int,u=Depends(user)):
     return order_detail(order_id,u['id'])
+
+
+@app.get('/api/admin/order-center/export')
+def order_export(q:str=Query('',max_length=120),status:str=Query('',max_length=40),payment:str=Query('',max_length=30),
+                 start:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                 end:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                 sort:Literal['newest','oldest','high','low']='newest',minimum:int|None=Query(None,ge=0),
+                 maximum:int|None=Query(None,ge=0),department:str=Query('',max_length=100),u=Depends(admin)):
+    result=order_page(None,q,status,payment,start,end,sort,1,minimum,maximum,department,size=500)
+    if result['total']>500:
+        raise HTTPException(413,'Filter the order export to at most 500 rows')
+    content=io.StringIO()
+    writer=csv.writer(content)
+    writer.writerow(('Order ID','Customer ID','Created date','Captured simulated minor units','Payment state','Fulfillment'))
+    for order in result['records']:
+        writer.writerow((order['id'],order['customer_id'],order['created'][:10],order['captured_minor'],
+                         order['payment_state'],order['status']))
+    return StreamingResponse(iter((content.getvalue(),)),media_type='text/csv',headers={
+        'Content-Disposition':'attachment; filename="shopora-order-summary.csv"'})
 
 
 @app.get('/api/admin/order-center/{order_id}')
@@ -504,7 +546,15 @@ def admin_order_detail(order_id:int,u=Depends(admin)):
 
 
 @app.get('/api/admin/overview')
-def overview(u=Depends(admin)):
+def overview(summary:bool=False,u=Depends(admin)):
+    if summary:
+        with db() as c:
+            stats=rows(c,'SELECT status,count(*) AS count FROM orders GROUP BY status ORDER BY count DESC,status')
+            finances=rows(c,"SELECT coalesce(sum(captured),0) AS captured,coalesce(sum(refunded),0) AS refunded,"
+                          "sum(CASE WHEN state='FAILED' THEN 1 ELSE 0 END) AS failed FROM payments")[0]
+            return {'order_groups':stats,'products':rows(c,'SELECT * FROM products'),
+                    'customers':run(c,"SELECT count(*) FROM users WHERE role='customer'").scalar_one(),
+                    'finances':finances}
     with db() as c:return {'orders':rows(c,'SELECT id,total,status,created FROM orders ORDER BY id DESC'),'products':rows(c,'SELECT * FROM products'),'customers':rows(c,"SELECT count(*) AS count FROM users WHERE role='customer'")[0]['count'],'revenue':rows(c,"SELECT coalesce(sum(total),0) AS total FROM orders WHERE status NOT IN ('Cancelled','Refunded')")[0]['total']}
 @app.post('/api/admin/products')
 def create_product(p:Product,u=Depends(admin)):

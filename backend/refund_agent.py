@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from commerce_notices import drain
-from commerce_v2 import POLICY, Proposal, details, now, propose, quote
+from commerce_v2 import POLICY, Proposal, customer_refund, details, now, propose, quote
 from refund_policy import retrieve_policy
 from gemini_v5 import generate, model_name, provider_name
 
@@ -59,7 +59,7 @@ TOOLS={
     'get_customer_orders':(Empty,'List the signed-in customer’s recent order IDs and statuses.'),
     'get_order_details':(Order,'Get purchase items, quantities, and simulated payment for one owned order.'),
     'retrieve_refund_policy':(PolicyQuery,'Get the authoritative demo returns policy and approval requirements.'),
-    'check_refund_eligibility':(Quote,'Calculate the eligible refund for selected product IDs and quantities, with policy and risk.'),
+    'check_refund_eligibility':(Quote,'Calculate the eligible refund for selected product IDs and quantities, with the applicable policy.'),
     'create_refund_request':(Quote,'Create a pending approval proposal only when the customer clearly asks for a return.'),
     'get_refund_status':(Order,'Look up current refund proposals and transaction state for an owned order.'),
 }
@@ -99,10 +99,10 @@ def execute_tool(m,c,uid,sid,turn_id,name,raw):
                 'items':[{k:item[k] for k in ('id','name','category','price','qty')} for item in json.loads(order[0]['items'])],
                 'payments':m.rows(c,'SELECT state,captured,refunded FROM payments WHERE order_id=:id',id=args.order_id)}
     if name=='get_refund_status':
-        return [details(x) for x in m.rows(c,'SELECT * FROM refund_requests WHERE order_id=:id AND uid=:uid ORDER BY created DESC LIMIT 6',id=args.order_id,uid=uid)]
+        return [customer_refund(details(x)) for x in m.rows(c,'SELECT * FROM refund_requests WHERE order_id=:id AND uid=:uid ORDER BY created DESC LIMIT 6',id=args.order_id,uid=uid)]
     if name=='check_refund_eligibility':
-        return quote(m,c,uid,args.order_id,args.items,args.reason,condition=args.condition)
-    return propose(m,c,uid,args)
+        return customer_refund(quote(m,c,uid,args.order_id,args.items,args.reason,condition=args.condition))
+    return customer_refund(propose(m,c,uid,args))
 
 
 def clean(answer):
