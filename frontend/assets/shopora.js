@@ -639,33 +639,97 @@ const showWish=act(async()=>{
 });
 const moveWish=act(async id=>{const saved=(await api('cart')).find(row=>row.id===id);await api('cart','POST',{pid:id,qty:(saved?.qty||0)+1});await api('wishlist','POST',{pid:id,qty:0});await showWish();});
 const removeWish=act(async id=>{await api('wishlist','POST',{pid:id,qty:0});await showWish();});
-const showOrders=act(async selected=>{
-    const orders=await api('orders');
-    render(accountLayout('orders','<h1>Order history</h1><div class="account-filters"><label>Search by order or product <input id="orderSearch" type="search" oninput="filterAccountOrders()"></label><label>Status <select id="orderStatus" onchange="filterAccountOrders()"><option value="">All statuses</option>'+
-    [...new Set(orders.map(row=>row.status))].map(state=>`<option>${esc(state)}</option>`).join('')+
-    '</select></label><label>From date <input id="orderDate" type="date" onchange="filterAccountOrders()"></label></div><button onclick="refundCenter()">Returns and refunds</button>'+
-    (orders.map(o=>`<article class="card" id="account-order-${o.id}" data-order-status="${esc(o.status)}" data-order-date="${esc(o.created.slice(0,10))}">
-        <h2>Order #${o.id} ? ${esc(o.status)}</h2><p>${esc(o.created)} ? Simulated payment and delivery</p>
-        <details ${Number(selected)===o.id?'open':''}><summary>Order details</summary><ul>${JSON.parse(o.items).map(item=>`<li>${esc(item.name)} ? ${item.qty}</li>`).join('')}</ul>
-        <p>Tracking: ${esc(o.status)}</p><button class="secondary" onclick="orderTracking(${o.id},this)">Show tracking timeline</button><ol aria-live="polite"></ol>${o.payment_id?`<p>Payment: ${esc(o.payment_state)}</p><button class="secondary" onclick="paymentReceipt('${esc(o.payment_id)}')">Payment summary</button><button class="secondary" onclick="downloadOrderReceipt(${o.id})">Download PDF receipt</button>`:''}
-        <button class="secondary" onclick="buyAgain(this)" data-items="${esc(o.items)}">Buy again</button></details>
-        ${o.return_state?`<p>Return: ${esc(o.return_state)}</p>`:
-        o.status==='Delivered'?`<details><summary>Request a return</summary><form onsubmit="event.preventDefault();requestReturn(${o.id},this)">
-        <label>Reason <select name="reason"><option>Damaged</option><option>Wrong item</option><option>No longer needed</option><option>Other</option></select></label>
-        <label>Note <input name="note" maxlength="500"></label><button>Send for approval</button></form></details>`:''}</article>`).join('')||'<p>No orders yet.</p>')));
-    if(selected)$('account-order-'+selected)?.scrollIntoView();
-});
-const orderTracking=act(async(id,button)=>{
-    const record=await api('account/orders/'+id+'/tracking');
-    const events=record.events.length?record.events:[{status:'Order created',stamp:record.created}];
-    button.nextElementSibling.innerHTML=events.map(event=>`<li>${esc(event.status)} ? ${esc(event.stamp)}</li>`).join('');
-});
-function filterAccountOrders(){
-    const text=$('orderSearch').value.trim().toLowerCase(),status=$('orderStatus').value,date=$('orderDate').value;
-    document.querySelectorAll('[data-order-status]').forEach(item=>{
-        item.hidden=Boolean((status&&item.dataset.orderStatus!==status)||(date&&item.dataset.orderDate<date)||!item.textContent.toLowerCase().includes(text));
-    });
+function commerceDate(value){
+    if(!value)return 'Date unavailable';
+    const iso=value.replace(' ','T').replace(/([+-]\d{2})$/,'$1:00');
+    const date=new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso)?iso:iso+'Z');
+    return Number.isNaN(date.getTime())?'Date unavailable':date.toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'});
 }
+const showOrders=act(async selected=>{
+    render(accountLayout('orders',`<h1>Order history</h1>
+      <div id="accountOrderStats" class="report-summary"></div>
+      <form id="accountOrderFilters" class="account-filters">
+      <label>Search by order or product <input name="q" type="search" maxlength="120"></label>
+      <label>Fulfillment <select name="status"><option value="">All statuses</option></select></label>
+      <label>Payment <select name="payment"><option value="">All payments</option></select></label>
+      <label>From date <input name="start" type="date"></label><label>To date <input name="end" type="date"></label>
+      <label>Sort <select name="sort"><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="high">Highest amount</option><option value="low">Lowest amount</option></select></label></form>
+      <button class="secondary" onclick="refundCenter('overview')">Returns and refunds</button>
+      <div id="accountOrderList" aria-live="polite"></div>
+      <nav class="report-toolbar" aria-label="Order pages"><button id="orderPrevious" class="secondary">Previous orders</button>
+      <span id="orderPage"></span><button id="orderNext" class="secondary">Next orders</button></nav>
+      <dialog id="orderDetails" aria-labelledby="orderDetailsHeading"><form method="dialog"><button class="secondary">Close order</button></form><div id="orderDetailsBody"></div></dialog>`));
+    await bindOrderCenter('account');
+    if(Number(selected)>0)await openOrderCenterDetail(Number(selected),'account');
+});
+function bindOrderCenter(scope){
+    const form=$(scope+'OrderFilters'), list=$(scope+'OrderList'), stats=$(scope+'OrderStats');
+    const prefix=scope==='admin'?'adminOrder':'order';
+    let page=1, timer, revision=0;
+    const update=act(async()=>{
+        const current=++revision;
+        const params=new URLSearchParams(new FormData(form));
+        params.set('page',page);
+        const result=await api(scope+'/order-center?'+params);
+        if(!list.isConnected||revision!==current)return;
+        page=result.page;
+        const counts=result.counts;
+        const sum=predicate=>counts.filter(predicate).reduce((total,row)=>total+row.count,0);
+        const finished=['Delivered','Returned','Cancelled','Refunded'];
+        stats.innerHTML=[['Total orders',sum(()=>true)],['Active',sum(row=>!finished.includes(row.status))],
+            ['Delivered',sum(row=>row.status==='Delivered')],['Cancelled',sum(row=>row.status==='Cancelled')],
+            ['Refunded',sum(row=>row.payment_state==='REFUNDED'||row.status==='Refunded')]].map(([label,n])=>`<article class="card"><small>${label}</small><strong>${n}</strong></article>`).join('');
+        for(const [field,column] of [['status','status'],['payment','payment_state']]){
+            const select=form.elements[field], value=select.value;
+            const options=[...new Set(counts.map(row=>row[column]).filter(Boolean))];
+            select.options.length=1;
+            for(const key of options)select.add(new Option(statusText(key),key));
+            select.value=value;
+        }
+        const action=id=>`<button class="secondary" onclick="openOrderCenterDetail(${id},'${scope}')">Order details</button>`;
+        list.innerHTML=scope==='admin'?`<div class="tablewrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Product</th><th>Date</th><th>Total</th><th>Payment</th><th>Fulfillment</th><th>Action</th></tr></thead><tbody>
+          ${result.records.map(o=>`<tr><td>#${o.id}</td><td>#${o.customer_id}</td><td>${esc(o.first_product)}</td><td>${esc(commerceDate(o.created))}</td><td>${money(o.total)}</td><td>${esc(statusText(o.payment_state||'unrecorded'))}</td><td>${esc(o.status)}</td><td>${action(o.id)}</td></tr>`).join('')||'<tr><td colspan="8">No orders match.</td></tr>'}</tbody></table></div>`:
+          result.records.map(o=>`<article class="card order-summary"><h2>Order #${o.id}</h2>
+          <p>${esc(o.first_product||'Order items')}${o.products>1?` and ${o.products-1} more`:''} \u00b7 ${money(o.total)}</p>
+          <p>${esc(commerceDate(o.created))} \u00b7 ${esc(o.status)} \u00b7 ${esc(statusText(o.payment_state||'payment unrecorded'))}</p>${action(o.id)}</article>`).join('')||'<p>No orders match these filters.</p>';
+        $(prefix+'Page').textContent=`Page ${page} of ${result.last} \u00b7 ${result.total} orders`;
+        $(prefix+'Previous').disabled=page===1;
+        $(prefix+'Next').disabled=page===result.last;
+    });
+    const reset=()=>{clearTimeout(timer);revision++;page=1;timer=setTimeout(()=>{if(list.isConnected)update();},220);};
+    form.onsubmit=event=>{event.preventDefault();reset();};
+    form.oninput=reset;
+    $(prefix+'Previous').onclick=()=>{page--;update();};
+    $(prefix+'Next').onclick=()=>{page++;update();};
+    return update();
+}
+let orderDetailRevision=0;
+const openOrderCenterDetail=act(async(id,scope)=>{
+    const dialog=$('orderDetails'), body=$('orderDetailsBody'), revision=++orderDetailRevision;
+    if(!dialog.open)dialog.showModal();
+    body.innerHTML='<h2 id="orderDetailsHeading">Loading order</h2>';
+    const o=await api(scope+'/order-center/'+id);
+    if(!dialog.open||!body.isConnected||revision!==orderDetailRevision)return;
+    const items=JSON.parse(o.items);
+    body.innerHTML=`<h2 id="orderDetailsHeading">Order #${id}</h2><p>${esc(o.status)} \u00b7 ${esc(commerceDate(o.created))}</p>
+      <p>Simulated payment and delivery</p><ul>${items.map(item=>`<li>${esc(item.name)} \u00d7 ${item.qty}</li>`).join('')}</ul>
+      <p>Delivery address: ${esc(o.address||'Unrecorded')}</p>
+      ${o.captured_minor==null?'':`<p>Captured: ${money(o.captured_minor/100)} \u00b7 Refunded: ${money(o.refunded_minor/100)}</p>`}
+      <section><h3>Tracking timeline</h3>${o.tracking.length?`<ol>${o.tracking.map(event=>`<li>${esc(event.status)} \u00b7 ${esc(commerceDate(event.stamp))}</li>`).join('')}</ol>`:'<p>No fulfillment events recorded.</p>'}</section>
+      ${o.refunds.length?`<p>Refunds: ${o.refunds.map(row=>esc(row.id+' / '+statusText(row.state))).join(', ')}</p>`:''}
+      ${o.replacements.length?`<p>Replacements: ${o.replacements.map(row=>esc(row.id+' / '+statusText(row.state))).join(', ')}</p>`:''}
+      ${scope==='admin'?`<label>Update fulfillment <select onchange="setStatus(${id},this.value)"><option disabled selected>Choose status</option>
+        ${['Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded'].map(state=>`<option>${state}</option>`).join('')}</select></label>`:`
+        ${o.payment_id?`<button class="secondary" onclick="paymentReceipt('${esc(o.payment_id)}')">Payment summary</button>
+        <button class="secondary" onclick="downloadOrderReceipt(${id})">Download PDF receipt</button>`:''}
+        <button class="secondary" onclick="buyAgain(this)" data-items="${esc(o.items)}">Buy again</button>
+        ${o.return_state?`<p>Return: ${esc(o.return_state)}</p>`:''}
+        ${['Delivered','Returned'].includes(o.status)&&o.payment_id?`<button onclick="refundCenter('start',${id})">Request a return</button>`:''}
+        ${o.status==='Delivered'&&!o.payment_id&&!o.return_state?`<details><summary>Request a return</summary>
+        <form class="account-form" onsubmit="event.preventDefault();requestReturn(${id},this)">
+        <label>Reason <select name="reason"><option>Damaged</option><option>Wrong item</option><option>No longer needed</option><option>Other</option></select></label>
+        <label>Note <textarea name="note" maxlength="500"></textarea></label><button>Send for approval</button></form></details>`:''}`}`;
+});
 const buyAgain=act(async button=>{
     const current=await api('cart');
     for(const item of JSON.parse(button.dataset.items)){
@@ -681,42 +745,56 @@ const paymentReceipt=act(async id=>{
       <p>Refunded: ${money(receipt.refunded_minor/100)}</p><button onclick="showOrders()">Back to orders</button></section>`);
 });
 let refundSession='';
-const refundCenter=act(async()=>{
+let refundTab='overview';
+const refundCenter=act(async(tab,selectedOrder)=>{
+    if(tab)refundTab=tab;
+    const tabs={overview:'Overview',start:'Start a return',assistant:'AI Refund Assistant',pending:'Pending requests',
+        history:'Refund history',replacements:'Replacements',cancellations:'Cancellations',evidence:'Evidence and documents'};
+    const pending=row=>['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(row.state);
     const [requests,sessions,replacements,orders]=await Promise.all([api('refunds'),api('refund-agent/sessions'),api('replacements'),api('orders')]);
     const current=sessions.find(item=>item.id===refundSession);
     render(`<h1>Returns and refunds</h1><button class="secondary" onclick="showOrders()">Order history</button>
-      <section class="card"><h2>Refund assistant</h2><p>Ask about an order, eligibility, or a simulated refund.</p>
+      <nav class="report-toolbar" aria-label="Returns sections">${Object.entries(tabs).map(([key,label])=>`<button class="secondary" aria-pressed="${refundTab===key}" onclick="refundCenter('${key}')">${label}</button>`).join('')}</nav>
+      <section class="report-summary" ${refundTab==='overview'?'':'hidden'}>
+        ${[['Requests',requests.length],['Pending approval',requests.filter(x=>x.state==='PENDING_APPROVAL').length],
+        ['Needs information',requests.filter(x=>x.state==='NEEDS_INFORMATION').length],['Completed',requests.filter(x=>x.transaction_id).length],
+        ['Active replacements',replacements.filter(x=>!['REJECTED','DELIVERED'].includes(x.state)).length]].map(([label,value])=>`<article class="card"><small>${label}</small><strong>${value}</strong></article>`).join('')}</section>
+      <section class="card" ${refundTab==='assistant'?'':'hidden'}><h2>Refund assistant</h2><p>Ask about an order, eligibility, or a simulated refund.</p>
       <div id="refundConversation" aria-live="polite">${current?JSON.parse(current.history).map(x=>`<p><b>${esc(x.role)}</b> ${esc(x.content)}</p>`).join(''):''}</div>
       <form onsubmit="event.preventDefault();refundTurn(this)"><label>Your request <input name="message" maxlength="1000" required></label><label><input type="checkbox" name="submit"> Allow a proposal for administrator review</label><button>Send</button></form>
       ${sessions.length?`<label>Saved conversation <select onchange="if(this.value){refundSession=this.value;refundCenter()}"><option value="">Choose a session</option>${sessions.map(x=>`<option value="${esc(x.id)}" ${x.id===refundSession?'selected':''}>${esc(x.updated)} · ${esc(x.state)}</option>`).join('')}</select></label><button class="secondary" onclick="refundSession='';refundCenter()">New conversation</button>`:''}
-      </section><section><h2>Refund requests</h2>${requests.map(x=>`<article class="card"><h3>Order #${x.order_id}</h3>
+      </section><section ${['pending','history','cancellations','evidence'].includes(refundTab)?'':'hidden'}><h2>${tabs[refundTab]}</h2>${requests.filter(x=>{
+      if(refundTab==='cancellations')return x.reason==='cancel_order';
+      if(refundTab==='evidence')return x.evidence?.length||x.state==='NEEDS_INFORMATION';
+      return x.reason!=='cancel_order'&&(refundTab==='pending'?pending(x):!pending(x));
+      }).map(x=>`<article class="card"><h3>Order #${x.order_id}</h3>
       <p>${esc(x.state)} · ${money(x.amount_minor/100)} simulated · ${esc(x.policy)}</p>
       <p>Request ${esc(x.id)}</p>
       <button class="secondary" onclick="refundEmailStatus('${esc(x.id)}',this)">Check email status</button><p aria-live="polite"></p>
       ${x.policy_evidence?.length?`<p>Policy references ${esc(x.policy_evidence.join(', '))}</p>`:''}
-      <p>Requested ${esc(x.created)}${x.reviewed?' ? Reviewed '+esc(x.reviewed):''}</p>
+      <p>Requested ${esc(commerceDate(x.created))}</p>${x.note?`<p>Customer note: ${esc(x.note)}</p>`:''}
       ${x.state==='NEEDS_INFORMATION'?`<p>${esc(x.information_note||'Upload a new evidence image for review.')}</p>`:''}
       ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)?`<button class="secondary" onclick="cancelRefund('${esc(x.id)}')">Cancel request</button>`:''}
       <details><summary>Calculation</summary>${x.lines.map(line=>`<p>${esc(line.name||'Product #'+line.product_id)} ? ${line.quantity} ? ${money(line.amount_minor/100)}${line.tax===undefined?'':` ? Tax ${money(line.tax/100)} ? Discounts ${money((line.item_discount+line.order_discount)/100)}`}</p>`).join('')}<p>Refundable shipping ${money((x.shipping_minor||0)/100)}</p></details>
       ${['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(x.state)&&['damaged','defective','wrong_item'].includes(x.reason)?`<form onsubmit="event.preventDefault();addEvidence('${esc(x.id)}',this)"><label>Private evidence (JPEG, PNG or WebP, 1 MiB) <input type="file" name="file" accept="image/jpeg,image/png,image/webp" required></label><button>Add evidence</button></form>`:''}
       ${(x.evidence||[]).map((e,i)=>`<button class="secondary" onclick="getEvidence('${esc(x.id)}','${esc(e.id)}')">Download evidence ${i+1}</button>`).join('')}
       ${x.transaction_id?`<p>Receipt: ${esc(x.transaction_id)}</p>`:''}</article>`).join('')||'<p>No refund requests.</p>'}</section>
-      <section><h2>Cancel before dispatch</h2>
+      <section ${refundTab==='cancellations'?'':'hidden'}><h2>Cancel before dispatch</h2>
       ${orders.filter(o=>['Order Placed','Confirmed','Processing'].includes(o.status)&&o.payment_id).map(o=>`<article class="card"><h3>Order #${o.id}</h3><button onclick="requestCancellation(${o.id},this)" data-items="${esc(o.items)}">Request cancellation for approval</button></article>`).join('')||'<p>No undispatched orders available.</p>'}
       </section>
-      <section><h2>Start a refund</h2>
-      ${orders.filter(o=>o.status==='Delivered'||o.status==='Returned').map(o=>`<details class="card"><summary>Refund items from order #${o.id}</summary>
-      <form onsubmit="event.preventDefault();submitRefund(${o.id},this,event.submitter.value)">
+      <section ${refundTab==='start'?'':'hidden'}><h2>Start a refund</h2>
+      ${orders.filter(o=>o.payment_id&&['Delivered','Returned'].includes(o.status)&&(!selectedOrder||o.id===selectedOrder)).map(o=>`<details class="card" ${o.id===selectedOrder?'open':''}><summary>Refund items from order #${o.id}</summary>
+      <form class="account-form" oninput="this.dataset.preview='';this.querySelector('[value=submit]').disabled=true" onsubmit="event.preventDefault();submitRefund(${o.id},this,event.submitter.value)">
       ${JSON.parse(o.items).map(item=>`<label>${esc(item.name)} quantity <input name="line-${item.id}" type="number" min="0" max="${item.qty}" value="0"></label>`).join('')}
-      <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option><option value="missing_item">Missing item</option><option value="change_of_mind">Change of mind</option></select></label>
+      <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Wrong item</option><option value="missing_item">Missing item</option><option value="change_of_mind">Change of mind</option></select></label>
       <label>Condition <select name="condition"><option value="unknown">Not specified</option><option value="unopened">Unopened</option><option value="opened">Opened</option></select></label>
-      <button value="quote">Preview refund</button><button value="submit">Send for approval</button><p aria-live="polite"></p></form></details>`).join('')||'<p>No delivered orders.</p>'}
-    </section><section><h2>Replacements</h2>
+      <label>Note <textarea name="note" maxlength="500"></textarea></label><button value="quote">Preview refund</button><button value="submit" disabled>Send for approval</button><p aria-live="polite"></p></form></details>`).join('')||'<p>No delivered orders.</p>'}
+    </section><section ${refundTab==='replacements'?'':'hidden'}><h2>Replacements</h2>
       ${orders.filter(o=>o.status==='Delivered').map(o=>`<details class="card"><summary>Request a replacement for order #${o.id}</summary>
         <form onsubmit="event.preventDefault();requestReplacement(${o.id},this)">
           <label>Product <select name="product">${JSON.parse(o.items).map(item=>`<option value="${item.id}">${esc(item.name)}</option>`).join('')}</select></label>
           <label>Quantity <input name="quantity" type="number" min="1" max="99" value="1" required></label>
-          <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Incorrect product</option></select></label>
+          <label>Reason <select name="reason"><option value="damaged">Damaged</option><option value="defective">Defective</option><option value="wrong_item">Wrong item</option></select></label>
           <button>Request replacement</button></form></details>`).join('')}
       ${replacements.map(item=>`<article class="card"><h3>Replacement for order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>${item.reference?`<p>Simulated tracking ${esc(item.reference)}</p>`:''}</article>`).join('')||'<p>No replacement requests.</p>'}</section>`);
 });
@@ -731,11 +809,22 @@ const submitRefund=act(async(order_id,form,action)=>{
     const items=[...data].filter(([key,value])=>key.startsWith('line-')&&Number(value)>0)
         .map(([key,value])=>({product_id:Number(key.slice(5)),quantity:Number(value)}));
     if(!items.length)throw Error('Select at least one item quantity.');
-    const request={order_id,items,reason:data.get('reason'),condition:data.get('condition'),idempotency_key:form.dataset.key||crypto.randomUUID()};
+    const request={order_id,items,reason:data.get('reason'),condition:data.get('condition'),note:data.get('note')||'',idempotency_key:form.dataset.key||crypto.randomUUID()};
     form.dataset.key=request.idempotency_key;
+    const signature=JSON.stringify(request);
+    const output=form.querySelector('[aria-live]');
+    const submit=form.querySelector('[value=submit]');
+    if(action!=='quote'&&form.dataset.preview!==signature)throw Error('Preview the current request before submitting.');
     const result=await api(action==='quote'?'refunds/quote':'refunds','POST',request);
-    if(action==='quote')form.querySelector('[aria-live]').textContent='Estimated simulated refund '+money(result.amount_minor/100)+' ? Policy '+result.policy;
-    else await refundCenter();
+    if(action==='quote'){
+        if(!form.isConnected||JSON.stringify([...new FormData(form)])!==JSON.stringify([...data]))return;
+        form.dataset.preview=signature;
+        submit.disabled=false;
+        output.textContent=`Estimated simulated refund ${money(result.amount_minor/100)}. Policy ${result.policy}. Shipping ${money((result.shipping_minor||0)/100)}. Administrator approval required.`;
+    }else{
+        await refundCenter('pending');
+        $('notice').textContent=`Refund request ${result.id} submitted for administrator approval.`;
+    }
 });
 const refundEmailStatus=act(async(id,button)=>{
     const states=await api('refunds/'+id+'/notifications');
@@ -802,6 +891,92 @@ const reviewReturn=act(async(id,action)=>{
     await api('admin/returns/'+id,'POST',{action});
     await adminPage();
 });
+const customerDirectory=act(async()=>{
+    render(`<h1>Users &amp; Customers</h1><button class="secondary" onclick="adminPage()">Back to administration</button>
+      <div class="account-filters"><label>Search customer ID, name or email <input id="directorySearch" type="search" maxlength="120"></label>
+      <label>Verification <select id="directoryVerified"><option value="">All customers</option><option value="true">Verified</option><option value="false">Unverified</option></select></label><label>Account state <select id="directorySuspended"><option value="">All accounts</option><option value="false">Active</option><option value="true">Suspended</option></select></label></div>
+      <div class="report-toolbar"><button class="secondary" id="directoryExport">Export filtered customer summary</button>
+        <button class="secondary" onclick="directoryAnalytics()">Customer analytics</button></div>
+      <div id="directorySummary" class="report-summary"></div>
+      <div class="tablewrap"><table><thead><tr><th>Customer</th><th>Name</th><th>Verification</th><th>Registered</th><th>Details</th></tr></thead><tbody id="directoryRows"></tbody></table></div>
+      <div class="report-toolbar"><button id="directoryPrevious" class="secondary">Previous customers</button><span id="directoryPage" role="status"></span><button id="directoryNext" class="secondary">Next customers</button></div>
+      <dialog id="directoryDetail" aria-labelledby="directoryTitle"><form method="dialog"><button class="secondary">Close customer</button></form><div id="directoryDetailBody"></div></dialog>`);
+    const target=$('directoryRows');
+    let page=1,timer,revision=0;
+    const refresh=act(async()=>{
+        const request=++revision;
+        const query=new URLSearchParams({q:$('directorySearch').value, page});
+        if($('directoryVerified').value)query.set('verified',$('directoryVerified').value);
+        if($('directorySuspended').value)query.set('suspended',$('directorySuspended').value);
+        const data=await api('admin/customer-directory?'+query);
+        if(!target.isConnected||request!==revision)return;
+        page=data.page;
+        const total=data.counts.reduce((sum,row)=>sum+row.count,0);
+        const verified=data.counts.find(row=>row.verified)?.count||0;
+        $('directorySummary').innerHTML=[['Customers',total],['Verified',verified],['Unverified',total-verified],['Suspended',data.suspended_count]].map(([label,count])=>`<article class="card"><small>${label}</small><strong>${count}</strong></article>`).join('');
+        target.innerHTML=data.records.map(row=>`<tr><td>#${row.id}</td><td>${esc(row.name||'Unnamed')}</td><td>${row.verified?'Verified':'Unverified'}${row.suspended?' / Suspended':''}</td><td>${esc(commerceDate(row.created))}</td>
+            <td><button class="secondary" onclick="directoryCustomer(${row.id})">Open customer</button></td></tr>`).join('')||'<tr><td colspan="5">No customers match these filters.</td></tr>';
+        $('directoryPage').textContent=`Page ${page} of ${data.last} \u00b7 ${data.total} results`;
+        $('directoryPrevious').disabled=page===1;
+        $('directoryNext').disabled=page===data.last;
+    });
+    $('directorySearch').oninput=()=>{clearTimeout(timer);revision++;page=1;timer=setTimeout(()=>{if(target.isConnected)refresh();},250);};
+    $('directoryVerified').onchange=$('directorySuspended').onchange=()=>{page=1;refresh();};
+    $('directoryPrevious').onclick=()=>{page--;refresh();};
+    $('directoryNext').onclick=()=>{page++;refresh();};
+    $('directoryExport').onclick=act(async()=>{
+        const query=new URLSearchParams({q:$('directorySearch').value});
+        if($('directoryVerified').value)query.set('verified',$('directoryVerified').value);
+        if($('directorySuspended').value)query.set('suspended',$('directorySuspended').value);
+        downloadBlob(await privateFile('admin/customer-directory/export?'+query),'shopora-customer-summary.csv');
+    });
+    await refresh();
+});
+const directoryAnalytics=act(async()=>{
+    const data=await api('admin/customer-directory/analytics');
+    const months=Object.fromEntries(data.registrations.map(row=>[row.month,row.count]));
+    const purchases=Object.fromEntries(data.order_distribution.map(row=>[String(row.order_count)+' orders',row.count]));
+    render(`<h1>Customer analytics</h1><button class="secondary" onclick="customerDirectory()">Back to customer directory</button>
+      <div class="suite-grid">${refundChart('Registrations by month',months,String,true)}
+      ${refundChart('Customers by order count',purchases)}</div>
+      <p>${data.refunds} recorded refund requests \u00b7 ${data.support} support tickets</p>
+      <p>Registration trends use accounts with a recorded date.</p>`);
+});
+const directoryCustomer=act(async id=>{
+    const dialog=$('directoryDetail'), body=$('directoryDetailBody');
+    if(!dialog.open)dialog.showModal();
+    body.innerHTML='<h2 id="directoryTitle">Loading customer</h2>';
+    const {customer,orders,refunds,support,activity,audit,financial,replacements}=await api('admin/customer-directory/'+id);
+    if(!body.isConnected||!dialog.open)return;
+    const section=(label,rows,read)=>`<details><summary>${label} (${rows.length})</summary><ul>${rows.map(row=>`<li>${esc(read(row))}</li>`).join('')}</ul></details>`;
+    body.innerHTML=`<h2 id="directoryTitle">Customer #${id}</h2><p>${esc(customer.name||'Unnamed')} \u00b7 ${esc(customer.email)}</p>
+      <p>${customer.verified?'Verified':'Unverified'} \u00b7 ${esc(commerceDate(customer.created))}</p>
+      <p>Simulated payments captured: ${money(financial.captured_minor/100)} \u00b7 Refunded: ${money(financial.refunded_minor/100)} \u00b7 Net: ${money((financial.captured_minor-financial.refunded_minor)/100)}</p>
+      ${section('Recent replacements',replacements,r=>r.id+' / Order #'+r.order_id+' / '+statusText(r.state))}
+      ${section('Recent orders',orders,o=>'#'+o.id+' / '+o.status+' / '+money(o.total))}
+      ${section('Recent refund requests',refunds,r=>r.id+' / Order #'+r.order_id+' / '+statusText(r.state))}
+      ${section('Recent support tickets',support,t=>t.subject+' / '+statusText(t.status))}
+      ${section('Security activity',activity,a=>statusText(a.event)+' / '+commerceDate(a.created))}
+      ${section('Administrative audit',audit,a=>statusText(a.action)+' / Admin #'+a.reviewer+' / '+a.reason+' / '+commerceDate(a.created))}
+      <form class="account-form" id="customerActionForm">
+          <label>Action <select name="action" aria-label="Action"><option value="note">Add administrative note</option><option value="revoke">Revoke customer sessions</option>
+          ${customer.suspended?'<option value="restore">Restore account</option>':'<option value="suspend">Suspend account and revoke sessions</option>'}</select></label>
+          <label>Reason <textarea name="reason" minlength="3" maxlength="500" required></textarea></label>
+          <button>Confirm action</button><p id="customerActionStatus" role="status"></p>
+      </form>`;
+    $('customerActionForm').addEventListener('submit',act(async event=>{
+        event.preventDefault();
+        const data=Object.fromEntries(new FormData(event.target));
+        if(data.action!=='note'&&!confirm(data.action==='suspend'?'Suspend this account and revoke its sessions?':data.action==='restore'?'Restore sign-in for this customer?':'Revoke all current sessions for this customer?'))return;
+        const button=event.target.querySelector('button');
+        button.disabled=true;
+        try{
+            await api('admin/customer-directory/'+id+'/actions','POST',data);
+            await directoryCustomer(id);
+            $('customerActionStatus').textContent='Action recorded.';
+        }finally{button.disabled=false;}
+    }));
+});
 const experienceAdmin=act(async()=>{
     const [stats,tickets,reviews,coupons,customers]=await Promise.all(['customer-experience','support','reviews','coupons','customers'].map(path=>api('admin/'+path)));
     render(`<h1>Customer experience</h1><button class="secondary" onclick="adminPage()">Back to administration</button>
@@ -835,6 +1010,15 @@ const saveCoupon=act(async form=>{
     await experienceAdmin();
 });
 const toggleCoupon=act(async button=>{const row=JSON.parse(button.dataset.coupon);await api('admin/coupons/'+encodeURIComponent(row.code),'PUT',{...row,enabled:!row.enabled});await experienceAdmin();});
+let adminRefundTab='approval';
+function openAdminRefundTab(tab){
+    adminRefundTab=tab;
+    document.querySelectorAll('[data-admin-refund-section]').forEach(node=>{
+        node.hidden=!node.dataset.adminRefundSection.split(' ').includes(tab);
+    });
+    document.querySelectorAll('[data-admin-refund-tab]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.adminRefundTab===tab)));
+    filterRefunds();
+}
 const adminPage=act(async()=>{
     const [data,returns,refunds,toolAudit,replacements,analytics,agentRuns]=await Promise.all([
         api('admin/overview'),api('admin/returns'),api('admin/refunds'),api('admin/refund-agent/tools'),
@@ -847,7 +1031,7 @@ const adminPage=act(async()=>{
     const categories=[...new Set(data.products.map(product=>product.category))].sort();
     render(`<div class="workspace"><aside class="side" id="adminNavigation"><h2>Shopora admin</h2>
         <a href="#admin-overview">Overview</a><a href="#admin-inventory">Inventory</a><a href="#admin-orders">Orders</a><a href="#admin-returns">Returns</a>
-        <button onclick="openAssistant('admin')">Admin AI</button><button onclick="experienceAdmin()">Customer experience</button><button onclick="qaPage()">QA dashboard</button>
+        <button onclick="openAssistant('admin')">Admin AI</button><button onclick="customerDirectory()">Users &amp; Customers</button><button onclick="experienceAdmin()">Customer experience</button><button onclick="qaPage()">QA dashboard</button>
         <button onclick="providerStatus()">Provider usage</button><button onclick="logout()">Sign out</button>
     </aside><div><section id="admin-overview"><h1>Administration</h1>
         <div class="grid admin-stats">
@@ -868,36 +1052,55 @@ const adminPage=act(async()=>{
         <label><input id="lowStock" type="checkbox"> Low stock only</label>
         <div class="tablewrap"><table><thead><tr><th>Product</th><th>Department</th><th>Price</th><th>Stock</th></tr></thead><tbody id="inventoryRows"></tbody></table></div>
     </div></section><section id="admin-orders"><h2>Orders</h2>
-        ${data.orders.map(order=>`<div class="card">#${order.id} ? ${money(order.total)} ? ${esc(order.status)}
-          <select aria-label="Update order ${order.id}" onchange="setStatus(${order.id},this.value)"><option disabled selected>Update status</option>
-          ${['Confirmed','Processing','Shipped','Out for Delivery','Delivered','Cancelled','Returned','Refunded'].map(status=>`<option>${status}</option>`).join('')}</select></div>`).join('')||'<p>No orders recorded.</p>'}
-    </section><section id="admin-returns"><h2>Return requests</h2>
+        <div id="adminOrderStats" class="report-summary"></div>
+        <form id="adminOrderFilters" class="account-filters">
+        <label>Search order ID, product, or customer email <input name="q" type="search" maxlength="120"></label>
+        <label>Fulfillment <select name="status"><option value="">All statuses</option></select></label>
+        <label>Payment <select name="payment"><option value="">All payments</option></select></label>
+        <label>From date <input name="start" type="date"></label><label>To date <input name="end" type="date"></label>
+        <label>Sort <select name="sort"><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="high">Highest amount</option><option value="low">Lowest amount</option></select></label></form>
+        <div id="adminOrderList" aria-live="polite"></div>
+        <nav class="report-toolbar"><button class="secondary" id="adminOrderPrevious">Previous orders</button><span id="adminOrderPage"></span><button class="secondary" id="adminOrderNext">Next orders</button></nav>
+        <dialog id="orderDetails" aria-labelledby="orderDetailsHeading"><form method="dialog"><button class="secondary">Close order</button></form><div id="orderDetailsBody"></div></dialog>
+    </section><section id="admin-returns"><h2>Refund operations</h2>
+      <nav class="report-toolbar" aria-label="Refund operations">${Object.entries({approval:'Approval queue',history:'Refund history',
+        cancellations:'Cancellations',replacements:'Replacements',ledger:'Transaction ledger',analytics:'Analytics',agent:'Agent operations',legacy:'Legacy returns'}).map(([tab,label])=>`
+        <button class="secondary" data-admin-refund-tab="${tab}" onclick="openAdminRefundTab('${tab}')">${label}</button>`).join('')}</nav>
+      <div data-admin-refund-section="approval history cancellations">
       <label>Search refund requests <input id="refundSearch" type="search" oninput="filterRefunds()"></label>
-      <label>Refund status <select id="refundStatus" onchange="filterRefunds()"><option value="">All statuses</option>${[...new Set(refunds.map(item=>item.state))].map(state=>`<option value="${esc(state)}">${esc(state)}</option>`).join('')}</select></label>
-      ${refunds.map(item=>`<article class="card" data-refund-state="${esc(item.state)}"><h3>Simulated proposal for order #${item.order_id}</h3>
+      <label>Refund status <select id="refundStatus" onchange="filterRefunds()"><option value="">All statuses</option>${[...new Set(refunds.map(item=>item.state))].map(state=>`<option value="${esc(state)}">${esc(state)}</option>`).join('')}</select></label></div>
+      ${refunds.map(item=>`<details class="card" data-admin-refund-section="${item.reason==='cancel_order'?'cancellations':['PENDING_APPROVAL','NEEDS_INFORMATION'].includes(item.state)?'approval':'history'}" data-refund-state="${esc(item.state)}"><summary>Order #${item.order_id} \u00b7 ${esc(statusText(item.state))} \u00b7 ${money(item.amount_minor/100)}</summary>
       <p>${esc(item.state)} · ${money(item.amount_minor/100)} · ${esc(item.policy)}</p>
+      <p>Request ${esc(item.id)} \u00b7 ${esc(commerceDate(item.created))}</p>
+      ${(item.evidence||[]).map((file,index)=>`<button class="secondary" onclick="getEvidence('${esc(item.id)}','${esc(file.id)}')">Download evidence ${index+1}</button>`).join('')}
+      ${item.note?`<p>Customer note: ${esc(item.note)}</p>`:''}
       <p>${item.lines.map(line=>`Product #${line.product_id} × ${line.quantity}`).join(', ')}</p>
       ${item.risk_flags.length?`<p>Review factors: ${esc(item.risk_flags.join(', '))}</p>`:''}
       ${item.state==='PENDING_APPROVAL'?`<form onsubmit="event.preventDefault();reviewV2Refund('${esc(item.id)}','${esc(item.version)}',event.submitter.value,this)">
         <label>Decision reason <input name="reason" minlength="2" maxlength="240" required></label>
         <button value="approve">Approve exact simulated refund</button><button class="secondary" value="reject">Reject</button>
-       ${['damaged','defective','wrong_item'].includes(item.reason)?`<button type="button" class="secondary" onclick="askRefundEvidence('${esc(item.id)}','${esc(item.version)}',this.form)">Request evidence</button>`:''}</form>`:''}</article>`).join('')}
-      <h2>Refund analytics ? last 90 days</h2>
+       ${['damaged','defective','wrong_item'].includes(item.reason)?`<button type="button" class="secondary" onclick="askRefundEvidence('${esc(item.id)}','${esc(item.version)}',this.form)">Request evidence</button>`:''}</form>`:''}</details>`).join('')}
+      <div data-admin-refund-section="ledger" class="tablewrap"><table><thead><tr><th>Transaction</th><th>Order</th><th>Amount</th><th>Reviewed</th></tr></thead><tbody>
+        ${refunds.filter(row=>row.transaction_id).map(row=>`<tr><td>${esc(row.transaction_id)}</td><td>#${row.order_id}</td><td>${money(row.amount_minor/100)}</td><td>${esc(commerceDate(row.reviewed))}</td></tr>`).join('')||'<tr><td colspan="4">No simulated refund transactions recorded.</td></tr>'}
+      </tbody></table></div>
+      <div data-admin-refund-section="analytics"><h2>Refund analytics for the last 90 days</h2>
       <section class="card"><p>${analytics.requests} requests ? ${analytics.approval_rate===null?'Approval rate unavailable':Math.round(analytics.approval_rate*100)+'% approved'} ? ${money(analytics.refunded_minor/100)} refunded</p>
       <p>Average review time ${analytics.average_processing_seconds===null?'unavailable':Math.round(analytics.average_processing_seconds/60)+' minutes'}</p></section>
       <div class="suite-grid">${refundChart('Refund reasons',analytics.reasons)}${refundChart('Department distribution',analytics.departments)}${refundChart('Refunded by month',analytics.monthly_minor,value=>money(value/100),true)}</div>
-      <h2>Replacement fulfillment</h2>${replacements.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>
+      </div><div data-admin-refund-section="replacements"><h2>Replacement fulfillment</h2>${replacements.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3><p>${esc(item.state)} ? ${esc(item.id)}</p>
       ${(item.state==='REQUESTED'?['approve','reject']:item.state==='APPROVED'?['ship']:item.state==='SHIPPED'?['deliver']:[]).map(action=>`<button onclick="reviewReplacement('${esc(item.id)}','${esc(item.version)}','${action}')">${esc(action)}</button>`).join('')}</article>`).join('')||'<p>No replacement requests.</p>'}
-      <details class="card"><summary>Agent operations</summary>${agentRuns.map(run=>`<article><h3>${esc(run.state)} ? ${esc(run.id)}</h3><p>${esc(run.metrics.provider)} ? ${esc(run.metrics.model)} ? ${run.metrics.tokens} tokens ? ${run.metrics.latency_ms} ms</p><p>${esc(run.metrics.tools.map(tool=>tool.tool+' '+tool.outcome).join(' ? '))}</p>${run.metrics.citations.length?`<p>${esc(run.metrics.citations.join(', '))}</p>`:''}${run.metrics.error?`<p>${esc(run.metrics.error)}</p>`:''}</article>`).join('')||'<p>No agent runs recorded.</p>'}</details>
+      </div><div data-admin-refund-section="agent"><details class="card"><summary>Agent operations</summary>${agentRuns.map(run=>`<article><h3>${esc(run.state)} ? ${esc(run.id)}</h3><p>${esc(run.metrics.provider)} ? ${esc(run.metrics.model)} ? ${run.metrics.tokens} tokens ? ${run.metrics.latency_ms} ms</p><p>${esc(run.metrics.tools.map(tool=>tool.tool+' '+tool.outcome).join(' ? '))}</p>${run.metrics.citations.length?`<p>${esc(run.metrics.citations.join(', '))}</p>`:''}${run.metrics.error?`<p>${esc(run.metrics.error)}</p>`:''}</article>`).join('')||'<p>No agent runs recorded.</p>'}</details>
       <details class="card"><summary>Agent tool audit</summary>${toolAudit.map(event=>`<p>${esc(event.tool)} · ${esc(event.outcome)} · ${event.latency_ms} ms</p>`).join('')||'<p>No tool calls recorded.</p>'}</details>
-      ${returns.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3>
+      </div><div data-admin-refund-section="legacy">${returns.map(item=>`<article class="card"><h3>Order #${item.order_id}</h3>
       <p>${esc(item.reason)} ? ${esc(item.state)} ? ${money(item.total)}</p>
       ${item.note?`<p>${esc(item.note)}</p>`:''}
       ${item.state==='pending'?`<div class="suite-actions">
         <button onclick="reviewReturn(${item.order_id},'approve')">Approve simulated refund</button>
         <button class="secondary" onclick="reviewReturn(${item.order_id},'decline')">Decline return</button>
-      </div>`:item.state==='refunded'?`<p>Simulated refund: ${money(item.refund_amount)}</p>`:''}</article>`).join('')||'<p>No return requests.</p>'}
+      </div>`:item.state==='refunded'?`<p>Simulated refund: ${money(item.refund_amount)}</p>`:''}</article>`).join('')||'<p>No return requests.</p>'}</div>
     </section></div></div>`);
+    bindOrderCenter('admin');
+    openAdminRefundTab(adminRefundTab);
     const filterInventory=()=>{
         const category=$('adminCategory').value;
         const low=$('lowStock').checked;

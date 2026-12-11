@@ -224,7 +224,9 @@ def install(m):
             last=max(1,(total+limit-1)//limit)
             page=min(page,last)
             reports=m.rows(c,"SELECT i.*,coalesce(a.name,'') AS custom_name,coalesce(a.tags,'[]') AS tags,"
-                           'coalesce(a.favorite,0) AS favorite,coalesce(a.archived,0) AS archived'+source+where+
+                           'coalesce(a.favorite,0) AS favorite,coalesce(a.archived,0) AS archived,'
+                           'coalesce((SELECT state FROM evaluation_jobs e WHERE e.run_id=i.rid LIMIT 1),'
+                           '(SELECT status FROM qa_jobs d WHERE d.run_id=i.rid LIMIT 1)) AS execution_status'+source+where+
                            f' ORDER BY {order} NULLS LAST,i.rid DESC LIMIT :limit OFFSET :offset',
                            **params,limit=limit,offset=(page-1)*limit)
             folder_where=' WHERE '+' AND '.join(conditions[:1])
@@ -237,8 +239,8 @@ def install(m):
             global_counts=m.rows(c,'SELECT outcome,execution,count(*) AS count,sum(passed) AS passed,sum(failed) AS failed '
                                 'FROM qa_report_index GROUP BY outcome,execution')
             latest=m.run(c,'SELECT max(created) FROM qa_report_index').scalar_one()
-            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT state FROM evaluation_jobs WHERE state IN ('queued','running','dispatching','retry_pending') "
-                       "UNION ALL SELECT status FROM qa_jobs WHERE status IN ('queued','running')) AS active GROUP BY state")
+            jobs=m.rows(c,"SELECT state,count(*) AS count FROM (SELECT state FROM evaluation_jobs "
+                       "UNION ALL SELECT status FROM qa_jobs) AS executions GROUP BY state")
             timeline=m.rows(c,'SELECT substr(i.created,1,10) AS day,count(*) AS count,avg(i.duration) AS duration,'
                            'sum(i.passed) AS passed,sum(i.failed) AS failed'+source+where+
                            ' GROUP BY substr(i.created,1,10) ORDER BY day DESC LIMIT 30',**params)

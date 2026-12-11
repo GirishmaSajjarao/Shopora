@@ -250,6 +250,12 @@ def test_v2_payment_refund_and_agent_controls(monkeypatch):
     order=first.json()
     oid=order['id']
     assert order['payment_state']=='CAPTURED' and order['captured_minor']==order['total']*100
+    own_page=c.get('/api/account/order-center',params={'q':'AeroBook','payment':'CAPTURED'},headers=owner)
+    assert own_page.status_code==200 and own_page.json()['records'][0]['id']==oid
+    assert 'items' not in own_page.json()['records'][0]
+    assert c.get(f'/api/account/order-center/{oid}',headers=stranger).status_code==404
+    assert c.get('/api/admin/order-center',headers=owner).status_code==403
+    assert c.get(f'/api/admin/order-center/{oid}',headers=admin).json()['captured_minor']==order['captured_minor']
     assert c.post('/api/checkout',headers=owner,json=purchase).json()==order
     assert c.post('/api/checkout',headers=owner,json=dict(purchase,method='wallet')).status_code==409
     assert c.get('/api/payments/'+order['payment_id'],headers=stranger).status_code==404
@@ -744,3 +750,44 @@ def test_report_center_queries_annotations_exports_and_comparison(monkeypatch):
     with main.db() as conn:
         raw=main.run(conn,'SELECT results FROM qa WHERE id=:id',id=first).scalar_one()
         assert secret in raw
+
+
+def test_customer_directory_admin_read_scope():
+    root='/api/admin/customer-directory'
+    admin={'Authorization':'Bearer '+c.post('/api/login',json={
+        'email':'admin@shopora.local','password':'ShoporaDemo123!'}).json()['token']}
+    identity={'email':'directory-synthetic@example.test','password':'DirectorySynthetic123!'}
+    assert c.post('/api/register',json=identity).status_code==200
+    customer={'Authorization':'Bearer '+c.post('/api/login',json=identity).json()['token']}
+    assert c.get(root).status_code==401
+    assert c.get(root,headers=customer).status_code==403
+    result=c.get(root,headers=admin,params={'q':identity['email'],'verified':'true'}).json()
+    assert result['total']==1 and result['last']==1
+    record=result['records'][0]
+    detail=f"{root}/{record['id']}"
+    assert set(record)=={'id','verified','name','created','suspended'}
+    assert c.get(detail,headers=customer).status_code==403
+    payload=c.get(detail,headers=admin).json()
+    assert set(payload)=={'customer','orders','refunds','support','activity','audit','financial','replacements'}
+    assert set(payload['customer'])=={'id','verified','name','created','email','suspended'}
+    assert payload['customer']['email']==identity['email']
+    assert identity['password'] not in str(payload)
+    exported=c.get(root+'/export',headers=admin,params={'q':identity['email']})
+    assert exported.status_code==200 and str(record['id']) in exported.text
+    assert identity['email'] not in exported.text and identity['password'] not in exported.text
+    assert c.get(root+'/export',headers=customer).status_code==403
+    assert c.get(root+'/analytics',headers=admin).status_code==200
+    assert c.get(root,headers=admin,params={'q':'%', 'verified':'true'}).json()['total']==0
+
+    action=detail+'/actions'
+    suspension={'action':'suspend','reason':'Synthetic administrative safety check'}
+    assert c.post(action,headers=customer,json=suspension).status_code==403
+    assert c.post(action,headers=admin,json=suspension).status_code==200
+    assert c.get('/api/profile',headers=customer).status_code==401
+    assert c.post('/api/login',json=identity).status_code==403
+    assert c.get(root,headers=admin,params={'q':identity['email'],'suspended':'true'}).json()['total']==1
+    assert c.post(action,headers=admin,json={'action':'restore','reason':'Synthetic review complete'}).status_code==200
+    assert c.post('/api/login',json=identity).status_code==200
+    assert c.get('/api/profile',headers=customer).status_code==401
+    audit=c.get(detail,headers=admin).json()['audit']
+    assert {row['action'] for row in audit}=={'suspend','restore'}

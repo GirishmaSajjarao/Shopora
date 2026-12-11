@@ -42,6 +42,7 @@ class Proposal(BaseModel):
     reason: Reason
     condition: Literal['unknown','unopened','opened'] = 'unknown'
     idempotency_key: str = Field(min_length=8,max_length=80,pattern=r'^[A-Za-z0-9_-]+$')
+    note: str = Field(default='',max_length=500)
 
 
 class Approval(BaseModel):
@@ -267,6 +268,10 @@ def details(row, admin=False):
     return value
 
 
+def customer_refund(value):
+    return {key:item for key,item in value.items() if key not in ('risk_level','risk_flags')}
+
+
 def notice_data(m,c,uid,rid,data):
     bought=m.run(c,'SELECT items FROM orders WHERE id=:id AND uid=:uid',id=data['order_id'],uid=uid).scalar_one()
     names={item['id']:item['name'] for item in json.loads(bought)}
@@ -282,11 +287,14 @@ def propose(m,c,uid,request):
         existing=details(previous[0])
         expected=sorted((line['product_id'],line['quantity']) for line in existing['lines'])
         if (existing['order_id']!=request.order_id or existing['reason']!=request.reason or existing.get('condition','unknown')!=request.condition or
-                expected!=sorted((item.product_id,item.quantity) for item in request.items)):
+                expected!=sorted((item.product_id,item.quantity) for item in request.items) or
+                existing.get('note','')!=request.note.strip()):
             raise HTTPException(409,'The refund key was already used with different input')
         return existing
     candidate=quote(m,c,uid,request.order_id,request.items,request.reason,condition=request.condition)
     candidate['condition']=request.condition
+    if request.note.strip():
+        candidate['note']=request.note.strip()
     candidate['policy_evidence']=[x['citation'] for x in retrieve_policy(
         request.reason.replace('_',' ')+' delivered approval exact amount eligibility',POLICY_VERSION,request.reason)]
     rid=uuid.uuid4().hex
@@ -456,7 +464,7 @@ def install(m):
     @m.app.post('/api/refunds/quote')
     def preview_refund(request:Proposal,u=Depends(m.user)):
         with m.db() as c:
-            return quote(m,c,u['id'],request.order_id,request.items,request.reason,condition=request.condition)
+            return customer_refund(quote(m,c,u['id'],request.order_id,request.items,request.reason,condition=request.condition))
 
     @m.app.get('/api/refunds/{rid}/notifications')
     def refund_email_state(rid:str,u=Depends(m.user)):
@@ -481,7 +489,7 @@ def install(m):
             current=m.rows(c,'SELECT * FROM refund_requests WHERE id=:id',id=rid)[0]
             if not changed and current['state']!='CANCELLED':
                 raise HTTPException(409,'Refund already resolved')
-            return details(current)
+            return customer_refund(details(current))
 
     @m.app.get('/api/refunds/policy')
     def refund_policy(u=Depends(m.user)):
@@ -496,14 +504,14 @@ def install(m):
                     eid=str(uuid.uuid5(uuid.NAMESPACE_URL,'shopora:'+result['id']+':information'))
                     payload=m.run(c,'SELECT payload FROM commerce_outbox WHERE id=:id AND uid=:uid',id=eid,uid=u['id']).scalar_one_or_none()
                     if payload:result['information_note']=json.loads(payload)['note']
-            return results
+            return [customer_refund(result) for result in results]
 
     @m.app.post('/api/refunds')
     def request_refund(request:Proposal,tasks:BackgroundTasks,u=Depends(m.user)):
         if u['role']!='customer':raise HTTPException(403,'Customer required')
         with m.db() as c:result=propose(m,c,u['id'],request)
         tasks.add_task(drain,m)
-        return result
+        return customer_refund(result)
 
     @m.app.get('/api/admin/refunds')
     def all_refunds(u=Depends(m.admin)):

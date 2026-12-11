@@ -53,3 +53,14 @@ body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.55 "DM Sans"
 
 .report-table th:nth-child(3),.report-table td:nth-child(3){min-width:13rem}
 .report-table td .report-title{overflow-wrap:break-word}
+
+/* Management workspaces use bounded content and keep status messages above mobile chat. */
+#orderDetails,#directoryDetail{width:min(54rem,calc(100vw - 2rem));max-height:85vh;overflow:auto}
+#orderDetailsBody,#directoryDetailBody{overflow-wrap:anywhere}
+.order-summary{margin:.65rem 0}
+.order-summary h2,.order-summary p{margin:.25rem 0}
+[data-admin-refund-tab][aria-pressed=true],nav[aria-label="Returns sections"] [aria-pressed=true]{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:560px){
+  .account-form textarea{width:100%;box-sizing:border-box}
+  #orderDetails,#directoryDetail{max-height:calc(100dvh - 2rem)}
+}

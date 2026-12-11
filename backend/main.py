@@ -5,7 +5,7 @@ from collections import OrderedDict
 from threading import BoundedSemaphore, Lock
 import smtplib, ssl, io, csv, os, json, hashlib, secrets, hmac, re, urllib.request, urllib.error, time
 from datetime import datetime, timedelta, timezone
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Header, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Header, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
@@ -349,6 +349,8 @@ def login(a:Credentials, request: Request):
         current=run(c,'SELECT password FROM users WHERE id=:uid AND verified=1',uid=u['id']).scalar_one_or_none()
         if current!=stored:
             raise HTTPException(401,'Invalid credentials')
+        if run(c,'SELECT uid FROM account_suspensions WHERE uid=:uid',uid=u['id']).scalar_one_or_none() is not None:
+            raise HTTPException(403,'This account is suspended. Contact support for help.')
         signed=session_token(u['id'],timedelta(hours=8),c)
     return {'token':signed,'role':u['role']}
 def user(authorization:str=Header(default='')):
@@ -362,7 +364,7 @@ def user(authorization:str=Header(default='')):
         uid = int(claims['sub'])
         sid=claims.get('jti')
         with db() as c:
-            u=rows(c,'SELECT id,email,role FROM users WHERE id=:i AND verified=1',i=uid)
+            u=rows(c,'SELECT id,email,role FROM users WHERE id=:i AND verified=1 AND NOT EXISTS (SELECT uid FROM account_suspensions WHERE uid=:i)',i=uid)
             if sid and not rows(c,'SELECT id FROM account_sessions WHERE id=:sid AND uid=:uid AND expires>:now',
                                 sid=sid,uid=uid,now=int(time.time())):
                 raise ValueError('Revoked session')
@@ -416,6 +418,91 @@ def orders(u=Depends(user)):
     with db() as c:
         return rows(c, 'SELECT o.*,r.state AS return_state,r.refund_amount,p.id AS payment_id,p.state AS payment_state FROM orders o '
                     'LEFT JOIN order_returns r ON r.order_id=o.id LEFT JOIN payments p ON p.order_id=o.id WHERE o.uid=:u ORDER BY o.id DESC', u=u['id'])
+def order_page(owner, search, state, payment, start, end, sort, page):
+    source=(' FROM orders o LEFT JOIN payments p ON p.order_id=o.id '
+            'LEFT JOIN order_returns r ON r.order_id=o.id JOIN users u ON u.id=o.uid')
+    filters=[]
+    params={}
+    if owner is not None:
+        filters.append('o.uid=:uid')
+        params['uid']=owner
+    if search.strip():
+        query=search.strip().lower().lstrip('#').replace('!','!!').replace('%','!%').replace('_','!_')
+        places=["CAST(o.id AS TEXT)", "lower(o.items)"]
+        if owner is None:
+            places.append("lower(u.email)")
+        filters.append('('+' OR '.join(f"{field} LIKE :query ESCAPE '!'" for field in places)+')')
+        params['query']='%'+query+'%'
+    for key, value, condition in (
+            ('state',state,'o.status=:state'),('payment',payment,'p.state=:payment'),
+            ('start',start,'substr(o.created,1,10)>=:start'),('end',end,'substr(o.created,1,10)<=:end')):
+        if value:
+            params[key]=value
+            filters.append(condition)
+    where=' WHERE '+' AND '.join(filters) if filters else ''
+    order={'newest':'o.id DESC','oldest':'o.id ASC','high':'o.total DESC,o.id DESC','low':'o.total ASC,o.id DESC'}[sort]
+    with db() as c:
+        total=run(c,'SELECT count(*)'+source+where,**params).scalar_one()
+        last=max(1,(total+11)//12)
+        page=min(last,page)
+        customer='o.uid AS customer_id,' if owner is None else ''
+        records=rows(c,f'SELECT o.id,o.total,o.status,o.created,{customer}o.items,'
+                     'p.state AS payment_state,r.state AS return_state'+source+where+
+                     f' ORDER BY {order} LIMIT 12 OFFSET :offset',offset=(page-1)*12,**params)
+        scope=' WHERE o.uid=:owner' if owner is not None else ''
+        stats=rows(c,'SELECT o.status,p.state AS payment_state,count(*) AS count'+source+scope+
+                   ' GROUP BY o.status,p.state',owner=owner)
+    for record in records:
+        items=json.loads(record.pop('items'))
+        record['products']=len(items)
+        record['first_product']=items[0]['name'] if items else ''
+    return {'records':records,'page':page,'last':last,'total':total,'counts':stats}
+
+
+def order_detail(order_id, owner):
+    extra=' AND o.uid=:owner' if owner is not None else ''
+    with db() as c:
+        found=rows(c,'SELECT o.id,o.uid,o.total,o.status,o.items,o.address,o.created,p.id AS payment_id,'
+                   'p.state AS payment_state,p.captured AS captured_minor,p.refunded AS refunded_minor,r.state AS return_state '
+                   'FROM orders o LEFT JOIN payments p ON p.order_id=o.id '
+                   'LEFT JOIN order_returns r ON r.order_id=o.id WHERE o.id=:id'+extra,id=order_id,owner=owner)
+        if not found:
+            raise HTTPException(404,'Order not found')
+        result=found[0]
+        result['tracking']=rows(c,'SELECT status,stamp FROM order_tracking WHERE order_id=:id ORDER BY stamp',id=order_id)
+        result['refunds']=rows(c,'SELECT id,state,created FROM refund_requests WHERE order_id=:id ORDER BY created DESC',id=order_id)
+        result['replacements']=rows(c,'SELECT id,state FROM replacement_requests WHERE order_id=:id',id=order_id)
+        pricing=run(c,'SELECT breakdown FROM payment_pricing WHERE order_id=:id',id=order_id).scalar_one_or_none()
+        result['pricing']=json.loads(pricing) if pricing else None
+    return result
+
+
+@app.get('/api/account/order-center')
+def customer_order_page(q:str=Query('',max_length=120),status:str=Query('',max_length=40),payment:str=Query('',max_length=30),
+                        start:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                        end:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                        sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),u=Depends(user)):
+    return order_page(u['id'],q,status,payment,start,end,sort,page)
+
+
+@app.get('/api/admin/order-center')
+def admin_order_page(q:str=Query('',max_length=120),status:str=Query('',max_length=40),payment:str=Query('',max_length=30),
+                     start:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                     end:str=Query('',pattern=r'^$|^\d{4}-\d{2}-\d{2}$'),
+                     sort:Literal['newest','oldest','high','low']='newest',page:int=Query(1,ge=1,le=10000),u=Depends(admin)):
+    return order_page(None,q,status,payment,start,end,sort,page)
+
+
+@app.get('/api/account/order-center/{order_id}')
+def customer_order_detail(order_id:int,u=Depends(user)):
+    return order_detail(order_id,u['id'])
+
+
+@app.get('/api/admin/order-center/{order_id}')
+def admin_order_detail(order_id:int,u=Depends(admin)):
+    return order_detail(order_id,None)
+
+
 @app.get('/api/admin/overview')
 def overview(u=Depends(admin)):
     with db() as c:return {'orders':rows(c,'SELECT id,total,status,created FROM orders ORDER BY id DESC'),'products':rows(c,'SELECT * FROM products'),'customers':rows(c,"SELECT count(*) AS count FROM users WHERE role='customer'")[0]['count'],'revenue':rows(c,"SELECT coalesce(sum(total),0) AS total FROM orders WHERE status NOT IN ('Cancelled','Refunded')")[0]['total']}

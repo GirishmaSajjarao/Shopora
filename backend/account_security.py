@@ -58,6 +58,13 @@ def install(m):
     with m.db() as c:
         m.run(c,"""CREATE TABLE IF NOT EXISTS account_sessions(
               id TEXT PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),created TEXT NOT NULL,expires BIGINT NOT NULL)""")
+        m.run(c,"""CREATE TABLE IF NOT EXISTS account_suspensions(
+              uid INTEGER PRIMARY KEY REFERENCES users(id),reviewer INTEGER NOT NULL REFERENCES users(id),
+              created TEXT NOT NULL)""")
+        m.run(c,"""CREATE TABLE IF NOT EXISTS account_admin_actions(
+              id TEXT PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),reviewer INTEGER NOT NULL REFERENCES users(id),
+              action TEXT NOT NULL,reason TEXT NOT NULL,created TEXT NOT NULL,
+              previous_state TEXT NOT NULL,updated_state TEXT NOT NULL)""")
         m.run(c,'CREATE INDEX IF NOT EXISTS account_session_owner ON account_sessions(uid,expires)')
         m.run(c,'CREATE TABLE IF NOT EXISTS account_revocations(uid INTEGER PRIMARY KEY REFERENCES users(id))')
         m.run(c,"""CREATE TABLE IF NOT EXISTS account_security_events(

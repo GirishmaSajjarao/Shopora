@@ -43,10 +43,10 @@ def install(m):
                 return existing[0]
             if m.rows(c,"SELECT id FROM refund_requests WHERE order_id=:id AND state IN "
                       "('PENDING_APPROVAL','NEEDS_INFORMATION','PARTIALLY_REFUNDED','REFUNDED')",id=order_id):
-                raise HTTPException(409,'Use the recorded V2 refund workflow')
+                raise HTTPException(409,'Open Returns and refunds to manage this order or view an existing request.')
             if m.rows(c,"SELECT order_id FROM payment_pricing WHERE order_id=:id",id=order_id) or m.rows(c,
                       "SELECT id FROM replacement_requests WHERE order_id=:id AND state!='REJECTED'",id=order_id):
-                raise HTTPException(409,'Use the recorded V2 refund workflow')
+                raise HTTPException(409,'Open Returns and refunds to manage this order or view an existing request.')
             if order[0]['status'] != 'Delivered':
                 raise HTTPException(409, 'Only delivered orders are eligible for a return')
             m.run(c, """INSERT INTO order_returns(order_id,reason,note,state,requested_at)

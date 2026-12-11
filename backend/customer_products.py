@@ -1,10 +1,14 @@
 """Verified reviews, product alerts, coupon validation and shop analytics."""
+import csv
+import io
 import json
+import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, HTTPException
+from fastapi import Query, BackgroundTasks, Depends, HTTPException, Response
+from account_security import revoke
 from pydantic import BaseModel, Field, model_validator
 
 from commerce_notices import drain, enqueue
@@ -39,6 +43,11 @@ class Coupon(BaseModel):
         if self.expires.utcoffset() is None or (self.kind=='percent' and self.value>90):
             raise ValueError('Use an expiry with a timezone and a percentage up to 90')
         return self
+
+
+class CustomerAction(BaseModel):
+    action: Literal['suspend','restore','revoke','note']
+    reason: str = Field(min_length=3,max_length=500)
 
 
 def coupon_details(m,c,code,uid,lock=False):
@@ -257,3 +266,113 @@ def install(m):
             return m.rows(c,"SELECT u.id,u.verified,p.name,p.created,r.status AS removal FROM users u "
                           "LEFT JOIN customer_profiles p ON p.uid=u.id LEFT JOIN account_removal r ON r.uid=u.id "
                           "WHERE u.role='customer' ORDER BY u.id DESC LIMIT 100")
+
+
+    def directory_scope(q,verified,suspended):
+        filters=["u.role='customer'"]
+        params={}
+        if verified is not None:
+            filters.append('u.verified=:verified')
+            params['verified']=int(verified)
+        if suspended is not None:
+            filters.append('s.uid IS NOT NULL' if suspended else 's.uid IS NULL')
+        if q.strip():
+            filters.append("(lower(coalesce(p.name,'') || ' ' || u.email || ' #' || CAST(u.id AS TEXT)) LIKE :query ESCAPE '!')")
+            params['query']='%'+q.strip().lower().replace('!','!!').replace('%','!%').replace('_','!_')+'%'
+        source=' FROM users u LEFT JOIN customer_profiles p ON p.uid=u.id LEFT JOIN account_suspensions s ON s.uid=u.id WHERE '+' AND '.join(filters)
+        return source,params
+
+    @m.app.get('/api/admin/customer-directory')
+    def directory(q:str=Query('',max_length=120), verified:bool|None=None, suspended:bool|None=None,
+                  page:int=Query(1,ge=1,le=10000), u=Depends(m.admin)):
+        source,params=directory_scope(q,verified,suspended)
+        with m.db() as c:
+            total=m.run(c,'SELECT count(*)'+source,**params).scalar_one()
+            last=max(1,(total+14)//15)
+            page=min(page,last)
+            records=m.rows(c,'SELECT u.id,u.verified,p.name,p.created,CASE WHEN s.uid IS NULL THEN 0 ELSE 1 END AS suspended'+source+' ORDER BY u.id DESC LIMIT 15 OFFSET :offset',
+                           offset=(page-1)*15,**params)
+            suspended_count=m.run(c,'SELECT count(*) FROM account_suspensions').scalar_one()
+            counts=m.rows(c,"SELECT verified,count(*) AS count FROM users WHERE role='customer' GROUP BY verified")
+        return {'records':records,'counts':counts,'suspended_count':suspended_count,'total':total,'page':page,'last':last}
+
+    @m.app.get('/api/admin/customer-directory/export')
+    def directory_export(q:str=Query('',max_length=120), verified:bool|None=None, suspended:bool|None=None,
+                         u=Depends(m.admin)):
+        source,params=directory_scope(q,verified,suspended)
+        with m.db() as c:
+            records=m.rows(c,'SELECT u.id,u.verified,p.created,CASE WHEN s.uid IS NULL THEN 0 ELSE 1 END AS suspended'
+                           +source+' ORDER BY u.id DESC LIMIT 501',**params)
+        if len(records)>500:
+            raise HTTPException(413,'Filter the directory to 500 customers before exporting')
+        stream=io.StringIO()
+        writer=csv.writer(stream)
+        writer.writerow(('Customer ID','Verified','Account state','Registration date'))
+        for row in records:
+            writer.writerow((row['id'],bool(row['verified']),'Suspended' if row['suspended'] else 'Active',
+                             (row['created'] or '')[:10]))
+        return Response(stream.getvalue(),media_type='text/csv',headers={
+            'Content-Disposition':'attachment; filename="shopora-customer-summary.csv"',
+            'Cache-Control':'private, no-store'})
+
+    @m.app.get('/api/admin/customer-directory/analytics')
+    def directory_analytics(u=Depends(m.admin)):
+        with m.db() as c:
+            registrations=m.rows(c,"SELECT substr(p.created,1,7) AS month,count(*) AS count "
+                                 "FROM customer_profiles p JOIN users u ON u.id=p.uid WHERE u.role='customer' "
+                                 "AND p.created IS NOT NULL AND p.created<>'' GROUP BY substr(p.created,1,7) "
+                                 "ORDER BY month DESC LIMIT 12")
+            order_distribution=m.rows(c,"SELECT order_count,count(*) AS count FROM (SELECT u.id,count(o.id) AS order_count "
+                                      "FROM users u LEFT JOIN orders o ON o.uid=u.id WHERE u.role='customer' GROUP BY u.id) AS per_customer "
+                                      "GROUP BY order_count ORDER BY order_count")
+            totals=m.rows(c,"SELECT (SELECT count(*) FROM refund_requests) AS refunds,"
+                          "(SELECT count(*) FROM account_tickets) AS support")[0]
+        return {'registrations':registrations,'order_distribution':order_distribution,**totals}
+
+    @m.app.get('/api/admin/customer-directory/{uid}')
+    def customer_detail(uid:int,u=Depends(m.admin)):
+        with m.db() as c:
+            records=m.rows(c,"SELECT u.id,u.email,u.verified,p.name,p.created,CASE WHEN s.uid IS NULL THEN 0 ELSE 1 END AS suspended FROM users u "
+                          "LEFT JOIN customer_profiles p ON p.uid=u.id LEFT JOIN account_suspensions s ON s.uid=u.id WHERE u.id=:uid AND u.role='customer'",uid=uid)
+            if not records:
+                raise HTTPException(404,'Customer not found')
+            orders=m.rows(c,'SELECT id,total,status,created FROM orders WHERE uid=:uid ORDER BY id DESC LIMIT 20',uid=uid)
+            refunds=m.rows(c,'SELECT id,order_id,state,created FROM refund_requests WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+            support=m.rows(c,'SELECT id,subject,status,created FROM account_tickets WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+            activity=m.rows(c,'SELECT event,created FROM account_security_events WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+            financial=m.rows(c,'SELECT coalesce(sum(captured),0) AS captured_minor,coalesce(sum(refunded),0) AS refunded_minor '
+                             'FROM payments WHERE uid=:uid',uid=uid)[0]
+            replacements=m.rows(c,'SELECT id,order_id,state,created FROM replacement_requests WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+            audit=m.rows(c,'SELECT reviewer,action,reason,created,previous_state,updated_state FROM account_admin_actions WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+        return {'customer':records[0],'orders':orders,'refunds':refunds,'support':support,'activity':activity,'audit':audit,'financial':financial,'replacements':replacements}
+
+    @m.app.post('/api/admin/customer-directory/{uid}/actions')
+    def customer_action(uid:int, data:CustomerAction, u=Depends(m.admin)):
+        reason=data.reason.strip()
+        if len(reason)<3:
+            raise HTTPException(422,'Enter an action reason')
+        with m.db() as c:
+            updated=m.run(c,"UPDATE users SET id=id WHERE id=:id AND role='customer'",id=uid).rowcount
+            if not updated:
+                raise HTTPException(404,'Customer not found')
+            stamp=now().isoformat()
+            current=m.run(c,'SELECT uid FROM account_suspensions WHERE uid=:id',id=uid).scalar_one_or_none()
+            previous='suspended' if current is not None else 'active'
+            updated=previous
+            if data.action=='suspend':
+                if current is not None:
+                    raise HTTPException(409,'Account is already suspended')
+                m.run(c,'INSERT INTO account_suspensions VALUES(:id,:reviewer,:stamp)',id=uid,reviewer=u['id'],stamp=stamp)
+                revoke(m,c,uid)
+                updated='suspended'
+            elif data.action=='restore':
+                if current is None:
+                    raise HTTPException(409,'Account is already active')
+                m.run(c,'DELETE FROM account_suspensions WHERE uid=:id',id=uid)
+                updated='active'
+            elif data.action=='revoke':
+                revoke(m,c,uid)
+            m.run(c,'INSERT INTO account_admin_actions VALUES(:id,:uid,:reviewer,:action,:reason,:stamp,:previous,:updated)',
+                  id=uuid.uuid4().hex,uid=uid,reviewer=u['id'],action=data.action,reason=reason,stamp=stamp,
+                  previous=previous,updated=updated)
+        return {'action':data.action,'customer_id':uid}

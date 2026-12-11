@@ -160,8 +160,8 @@ function renderReportControls(data){
     const groups=data.counts,jobs=Object.fromEntries(data.jobs.map(r=>[r.state,r.count]));
     const execution=key=>add(groups.filter(row=>row.execution===key),'count');
     const passed=add(groups,'passed'),failed=add(groups,'failed');
-    const summary=[['Reports',add(groups,'count')],['Passed runs',add(groups.filter(r=>r.outcome==='passed'),'count')],
-        ['Failed runs',add(groups.filter(r=>r.outcome==='failed'),'count')],['Case pass rate',passed+failed?(100*passed/(passed+failed)).toFixed(1)+'%':'—'],
+    const summary=[['Reports',add(groups,'count')],['Evaluation jobs',add(data.jobs,'count')],['Completed jobs',jobs.completed||0],['Failed jobs',(jobs.failed||0)+(jobs.interrupted||0)],['Pending retries',jobs.retry_pending||0],['Passed evaluations',add(groups.filter(r=>r.outcome==='passed'),'count')],
+        ['Failed evaluations',add(groups.filter(r=>r.outcome==='failed'),'count')],['Case pass rate',passed+failed?(100*passed/(passed+failed)).toFixed(1)+'%':'—'],
         ['Running',(jobs.running||0)+(jobs.dispatching||0)],['Queued',(jobs.queued||0)+(jobs.retry_pending||0)],['Cloud',execution('github_actions')],['Direct Render',execution('direct_render')],
         ['Local worker',execution('local_worker')],['Available frameworks',reportState.available],['Latest',asDate(data.latest)]];
     $('reportSummary').innerHTML=summary.map(([label,value])=>`<article class="card"><small>${label}</small><strong>${esc(value)}</strong></article>`).join('');
@@ -189,13 +189,13 @@ function renderReportResults(data){
         markup=cards(rows);
     }else{
         const headings=[['','Select'],['id','ID'],['title','Report'],['framework','Framework'],['metric','Metric'],['dataset','Dataset'],
-            ['execution','Environment'],['model','Model'],['passed','Result'],['status','Status'],['duration','Duration'],['newest','Date'],['','Actions']];
+            ['execution','Environment'],['','Provider'],['model','Model'],['passed','Result'],['','Execution status'],['status','Evaluation outcome'],['duration','Duration'],['newest','Date'],['','Actions']];
         markup=`<div class="tablewrap report-table" tabindex="0" aria-label="Report table"><table><thead><tr>${headings.map(([key,label])=>
             `<th scope="col">${key?`<button class="secondary" onclick="setReportSort('${key}')">${label}</button>`:label}</th>`).join('')}</tr></thead><tbody>
             ${rows.map(row=>`<tr> <td>${reportSelectionLabel(row)}</td><td>#${row.rid}</td><td>${title(row)}${tags(row)}</td>
             <td>${esc(data.labels[row.framework])}</td><td>${esc(asReportLabel('metric',row.metric)||'—')}</td><td>${esc(row.dataset||'—')}</td>
-            <td>${esc(asReportLabel('execution',row.execution)||'—')}</td><td>${esc(row.model||'—')}</td><td>${esc(count(row))}</td>
-            <td>${badge(row)}</td><td>${esc(reportDuration(row.duration))}</td><td>${esc(asDate(row.created))}</td>
+            <td>${esc(asReportLabel('execution',row.execution)||'—')}</td><td>${esc(row.provider||String.fromCharCode(8212))}</td><td>${esc(row.model||'—')}</td><td>${esc(count(row))}</td>
+            <td>${esc(row.execution_status?statusText(row.execution_status):'Unrecorded')}</td><td>${badge(row)}</td><td>${esc(reportDuration(row.duration))}</td><td>${esc(asDate(row.created))}</td>
             <td><button class="secondary" onclick="openQaReport(${row.rid})">Open</button></td></tr>`).join('')}</tbody></table></div>`;
     }
     if(!rows.length)markup+='<p class="card">No reports match these filters. Clear filters or select another folder.</p>';
