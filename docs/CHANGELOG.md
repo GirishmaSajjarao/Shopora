@@ -45,3 +45,11 @@ Introduces disposable regular assistant sessions and the private customer accoun
 - Replaced the stacked history list with searchable, paginated table, card and virtual folder views.
 - Added report details, private favorites and archives, compatible comparisons, historical analytics and bulk ZIP downloads.
 - Added backward-compatible report indexes for SQLite and PostgreSQL and preserved existing job runners, exports and evidence.
+
+## V2.3 premium management rollout
+
+- Route current My Orders returns through the existing refund quote and proposal workflow, with item selection, notes and approval.
+- Add bounded order and customer directories, authorized details, minimized CSV exports, account suspension and audit.
+- Organize refund operations into approval, history, cancellations, replacements, ledger, analytics and agent sections.
+- Separate evaluation job execution status from evaluation outcome in Quality Lab.
+- Keep mobile status messages clear of the assistant and display recorded captured order amounts accurately.

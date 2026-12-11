@@ -13,3 +13,5 @@ The active queue above Test History retains cloud execution, cancellation and re
 Cloud jobs run on GitHub-hosted runners. With no deployment dispatch token, the scheduled worker polls hourly. A repository maintainer can dispatch the workflow immediately with the queued job ID. The Report Center still shows the job state and links the published report when ready.
 
 Legacy records with incomplete metadata keep their original execution evidence. Layout preference is per browser. Report labels, tags, favorites and archive state follow the administrator account.
+
+Job completion and evaluation outcome have separate columns and summary counters. A completed framework job can contain failed cases. Legacy reports retain an unrecorded job state when no job exists. Queued hosted jobs with a previous attempt count as pending retries.

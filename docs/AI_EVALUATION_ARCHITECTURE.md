@@ -40,3 +40,7 @@ The existing worker publishes to the QA evidence table. The application indexes 
 | POST /api/admin/report-center/bulk | Create a bounded ZIP of selected exports |
 
 Every route uses the existing administrator dependency. Query values are bound parameters. Raw database evidence and original report IDs remain available to existing integrations.
+
+## Premium management integration
+
+Execution counts come from direct and hosted job records. Report rows display recorded job execution status independently from evaluation outcome. Queued hosted jobs with a previous attempt contribute to pending retries. The original queue, evidence and worker lease contract remain in place. [Live validation](PREMIUM_MANAGEMENT_VALIDATION.md)

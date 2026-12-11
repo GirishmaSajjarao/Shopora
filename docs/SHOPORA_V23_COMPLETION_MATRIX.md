@@ -24,3 +24,5 @@
 | Data persistence | All 42 QA records and the verified commerce, user, job and report tables matched after redeploy. |
 | Public deployment | Render Free at deployment dep-dccima5bedkc73ebshm0. The Pages preview and published script returned HTTP 200. |
 | Known operating limits | Older records retain unknown metadata. View preference is browser-local. The scheduled cloud worker checks hourly without an immediate-dispatch token. |
+
+The follow-on dashboard and commerce requirements are tracked in the [81-item premium management matrix](PREMIUM_MANAGEMENT_MATRIX.md).

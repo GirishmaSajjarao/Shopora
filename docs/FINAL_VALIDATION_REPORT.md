@@ -213,3 +213,7 @@ Initial local validation passed 111 Pytest tests. Chromium passed the storefront
 - The Render plan remained Free. No paid service was enabled. Scheduled cloud dispatch remains hourly because the optional immediate-dispatch token is absent.
 
 The main branch workflow passed for the deployed commit. The stable tag shopora-v2.3-quality-lab-stable identifies that exact tested runtime. [Main workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279458749)
+
+## Premium management deployment
+
+See the [premium management validation](PREMIUM_MANAGEMENT_VALIDATION.md) for the synthetic wrong-item return, Brevo delivery, exact simulated settlement, customer account controls and audited persistence.

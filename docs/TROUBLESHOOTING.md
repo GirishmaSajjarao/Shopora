@@ -18,3 +18,7 @@ Read the service deploy logs first. A crash mentioning `/data` on the Free insta
 For Free OTP delivery, verify the configured HTTPS provider, sender address, API key, and provider delivery log. Gmail SMTP is available to local Docker and paid deployments with SMTP egress. For browser QA, use the full image, which includes Chromium. [Render Free settings](RENDER_FREE_DEPLOYMENT.md) ? [Paid profile settings](PRODUCTION_ENVIRONMENT.md)
 
 For queued evaluations, check the GitHub Actions schedule and the main-only environment. An expired runner lease is retried once. Failed notification attempts can be retried from the administrator API.
+
+## Current return path
+
+For a delivered order with a recorded payment, open the order details and use **Request a return**. Select items, preview the simulated refund and submit for approval. Use the pending request to attach private evidence where applicable. An order without a recorded payment uses the legacy review path.

@@ -126,3 +126,7 @@ The V2.2 stable release enables all nine Quality Lab cards on the existing Rende
 ## Quality Lab Report Center
 
 Administrators can browse evaluation history by framework and metric, search and filter server-side, open individual results, and export PDF, Excel, CSV, JSON or a bounded ZIP. Favorites, tags and archive state belong to each administrator. [Report Center guide](docs/QUALITY_LAB_REPORT_CENTER.md)
+
+## Premium management rollout
+
+Open **My orders** for paged order history and the current return wizard. Administrators can use order summaries, refund operations and the Users & Customers directory. The [order guide](docs/ORDER_MANAGEMENT_CENTER.md), [customer returns guide](docs/CUSTOMER_RETURNS_CENTER.md) and [administrator guide](docs/ADMIN_USER_MANAGEMENT.md) describe the workflows. See the [completion matrix](docs/PREMIUM_MANAGEMENT_MATRIX.md) and [live validation](docs/PREMIUM_MANAGEMENT_VALIDATION.md) for verified scope.

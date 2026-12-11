@@ -58,3 +58,7 @@ The dedicated Report Center branch was published with feature commit 5bbee23. Th
 
 - Render reported live and logged successful application startup. The production audit verified all 40 previous QA records before new acceptance tests ran. The direct smoke and GitHub-hosted checks produced reports 41 and 42.
 - A same-commit redeploy completed as dep-dccima5bedkc73ebshm0. Row fingerprints matched for the verified commerce, QA, queue and account tables. The public app and GitHub Pages preview served successfully. [Main offline workflow](https://github.com/GirishmaSajjarao/Shopora/actions/runs/48279458749)
+
+## Premium management rollout
+
+Render initially deployed e655cfd as dep-dcdnq70u01pc73bdjd40. The same-commit redeploy dep-dcdnsddbedkc739rsn7g preserved audited API responses and the authenticated administrator session. The [premium management validation](PREMIUM_MANAGEMENT_VALIDATION.md) records the verified follow-up and outstanding release scope.
