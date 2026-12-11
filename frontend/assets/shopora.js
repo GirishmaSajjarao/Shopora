@@ -692,9 +692,9 @@ function bindOrderCenter(scope){
         }
         const action=id=>`<button class="secondary" onclick="openOrderCenterDetail(${id},'${scope}')">Order details</button>`;
         list.innerHTML=scope==='admin'?`<div class="tablewrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Product</th><th>Date</th><th>Total</th><th>Payment</th><th>Fulfillment</th><th>Action</th></tr></thead><tbody>
-          ${result.records.map(o=>`<tr><td>#${o.id}</td><td>#${o.customer_id}</td><td>${esc(o.first_product)}</td><td>${esc(commerceDate(o.created))}</td><td>${money(o.total)}</td><td>${esc(statusText(o.payment_state||'unrecorded'))}</td><td>${esc(o.status)}</td><td>${action(o.id)}</td></tr>`).join('')||'<tr><td colspan="8">No orders match.</td></tr>'}</tbody></table></div>`:
+          ${result.records.map(o=>`<tr><td>#${o.id}</td><td>#${o.customer_id}</td><td>${esc(o.first_product)}</td><td>${esc(commerceDate(o.created))}</td><td>${money(o.captured_minor==null?o.total:o.captured_minor/100)}</td><td>${esc(statusText(o.payment_state||'unrecorded'))}</td><td>${esc(o.status)}</td><td>${action(o.id)}</td></tr>`).join('')||'<tr><td colspan="8">No orders match.</td></tr>'}</tbody></table></div>`:
           result.records.map(o=>`<article class="card order-summary"><h2>Order #${o.id}</h2>
-          <p>${esc(o.first_product||'Order items')}${o.products>1?` and ${o.products-1} more`:''} \u00b7 ${money(o.total)}</p>
+          <p>${esc(o.first_product||'Order items')}${o.products>1?` and ${o.products-1} more`:''} \u00b7 ${money(o.captured_minor==null?o.total:o.captured_minor/100)}</p>
           <p>${esc(commerceDate(o.created))} \u00b7 ${esc(o.status)} \u00b7 ${esc(statusText(o.payment_state||'payment unrecorded'))}</p>${action(o.id)}</article>`).join('')||'<p>No orders match these filters.</p>';
         $(prefix+'Page').textContent=`Page ${page} of ${result.last} \u00b7 ${result.total} orders`;
         $(prefix+'Previous').disabled=page===1;
