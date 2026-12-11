@@ -421,7 +421,7 @@ def orders(u=Depends(user)):
 def order_page(owner, search, state, payment, start, end, sort, page, minimum=None, maximum=None, department="", size=12):
     source=(' FROM orders o LEFT JOIN payments p ON p.order_id=o.id '
             'LEFT JOIN order_returns r ON r.order_id=o.id JOIN users u ON u.id=o.uid')
-    value='coalesce(p.captured,o.total*100)'
+    captured_value='coalesce(p.captured,o.total*100)'
     filters=[]
     params={}
     if owner is not None:
@@ -441,10 +441,10 @@ def order_page(owner, search, state, payment, start, end, sort, page, minimum=No
             params[key]=value
             filters.append(condition)
     if minimum is not None:
-        filters.append(value+'>=:minimum')
+        filters.append(captured_value+'>=:minimum')
         params['minimum']=minimum*100
     if maximum is not None:
-        filters.append(value+'<=:maximum')
+        filters.append(captured_value+'<=:maximum')
         params['maximum']=maximum*100
     if department:
         if POSTGRES:
@@ -455,7 +455,7 @@ def order_page(owner, search, state, payment, start, end, sort, page, minimum=No
     if (start and end and start>end) or (minimum is not None and maximum is not None and minimum>maximum):
         raise HTTPException(422,'Enter a valid filter range')
     where=' WHERE '+' AND '.join(filters) if filters else ''
-    order={'newest':'o.id DESC','oldest':'o.id ASC','high':value+' DESC,o.id DESC','low':value+' ASC,o.id DESC'}[sort]
+    order={'newest':'o.id DESC','oldest':'o.id ASC','high':captured_value+' DESC,o.id DESC','low':captured_value+' ASC,o.id DESC'}[sort]
     with db() as c:
         total=run(c,'SELECT count(*)'+source+where,**params).scalar_one()
         last=max(1,(total+size-1)//size)
