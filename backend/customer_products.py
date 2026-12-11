@@ -342,7 +342,7 @@ def install(m):
             activity=m.rows(c,'SELECT event,created FROM account_security_events WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
             financial=m.rows(c,'SELECT coalesce(sum(captured),0) AS captured_minor,coalesce(sum(refunded),0) AS refunded_minor '
                              'FROM payments WHERE uid=:uid',uid=uid)[0]
-            replacements=m.rows(c,'SELECT id,order_id,state,created FROM replacement_requests WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
+            replacements=m.rows(c,'SELECT id,order_id,state,updated FROM replacement_requests WHERE uid=:uid ORDER BY updated DESC LIMIT 20',uid=uid)
             audit=m.rows(c,'SELECT reviewer,action,reason,created,previous_state,updated_state FROM account_admin_actions WHERE uid=:uid ORDER BY created DESC LIMIT 20',uid=uid)
         return {'customer':records[0],'orders':orders,'refunds':refunds,'support':support,'activity':activity,'audit':audit,'financial':financial,'replacements':replacements}
 
