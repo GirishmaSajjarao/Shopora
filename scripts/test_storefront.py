@@ -229,6 +229,8 @@ def verify_storefront(api, otp, output, base):
         expect(form.get_by_text('Administrator approval required.',exact=False)).to_be_visible()
         form.get_by_role('button',name='Send for approval').click()
         expect(page.locator('#notice')).to_contain_text('submitted for administrator approval')
+        assert page.locator('#notice').evaluate('toast => toast.getBoundingClientRect().bottom <= document.querySelector(".floating").getBoundingClientRect().top')
+        expect(page.locator('#profileMenu')).to_be_hidden()
         assert no_overflow(page)
         request=api.get('/api/refunds',headers=cust_auth).json()[0]
         assert request['reason']=='wrong_item' and request['note']=='The parcel contained a different item.'

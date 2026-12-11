@@ -68,3 +68,9 @@ body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.55 "DM Sans"
 [data-return-step]{min-inline-size:0;border:1px solid var(--line);border-radius:.55rem;padding:.75rem}
 [data-return-step] label{display:grid;gap:.25rem;margin:.5rem 0}
 [data-return-step][hidden]{display:none}
+
+/* Keep notices clear of the floating assistant and readable on narrow screens. */
+#notice{bottom:calc(76px + env(safe-area-inset-bottom,0px));overflow-wrap:anywhere}
+@media(max-width:560px){
+  #notice{left:12px;right:12px;width:auto;max-width:none}
+}
