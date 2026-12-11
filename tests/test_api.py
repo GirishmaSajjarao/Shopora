@@ -259,6 +259,8 @@ def test_v2_payment_refund_and_agent_controls(monkeypatch):
     assert by_department.status_code==200 and by_department.json()['total']==1
     assert c.get('/api/admin/order-center/export',headers=owner).status_code==403
     assert c.get('/api/admin/order-center/export',headers=admin,params={'q':'#'+str(oid)}).status_code==200
+    by_id=c.get('/api/admin/order-center',headers=admin,params={'q':'#'+str(oid)}).json()
+    assert [row['id'] for row in by_id['records']]==[oid]
 
     assert c.get(f'/api/admin/order-center/{oid}',headers=admin).json()['captured_minor']==order['captured_minor']
     assert c.post('/api/checkout',headers=owner,json=purchase).json()==order

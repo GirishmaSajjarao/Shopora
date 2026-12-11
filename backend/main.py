@@ -427,8 +427,12 @@ def order_page(owner, search, state, payment, start, end, sort, page, minimum=No
     if owner is not None:
         filters.append('o.uid=:uid')
         params['uid']=owner
-    if search.strip():
-        query=search.strip().lower().lstrip('#').replace('!','!!').replace('%','!%').replace('_','!_')
+    term=search.strip().lower()
+    if term.startswith('#') and term[1:].isascii() and term[1:].isdigit():
+        filters.append('CAST(o.id AS TEXT)=:order_number')
+        params['order_number']=term[1:].lstrip('0') or '0'
+    elif term:
+        query=term.replace('!','!!').replace('%','!%').replace('_','!_')
         places=["CAST(o.id AS TEXT)", "lower(o.items)"]
         if owner is None:
             places.append("lower(u.email)")
