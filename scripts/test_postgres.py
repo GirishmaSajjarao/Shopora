@@ -116,6 +116,23 @@ def check(phase):
             assert len(call('GET', '/wishlist', headers=customer)) == 1
             assert call('GET', '/admin/qa', headers=admin)
             assert call('GET', '/admin/qa/jobs/status', headers=admin)[0]['status'] == 'completed'
+            assert call('GET','/account/order-center',headers=customer)['total']==2
+            assert call('GET',f"/account/order-center/{orders[0]['id']}",headers=customer)['tracking']
+            assert call('GET','/admin/order-center',headers=admin)['total']==2
+            result=call('GET','/admin/customer-directory',headers=admin,params={'q':CUSTOMER['email']})
+            assert result['total']==1
+            uid=result['records'][0]['id']
+            detail=call('GET',f'/admin/customer-directory/{uid}',headers=admin)
+            assert detail['financial']['captured_minor']>0 and detail['replacements']
+            assert call('GET','/admin/report-center',headers=admin)['total']>=1
+            action=f'/admin/customer-directory/{uid}/actions'
+            call('POST',action,headers=customer,status=403,json={'action':'suspend','reason':'Invalid actor'})
+            call('POST',action,headers=admin,json={'action':'suspend','reason':'Synthetic PostgreSQL check'})
+            call('GET','/profile',headers=customer,status=401)
+            call('POST',action,headers=admin,json={'action':'restore','reason':'Synthetic PostgreSQL check'})
+            call('GET','/profile',headers=customer,status=401)
+            assert auth(CUSTOMER)
+
 
 
 if __name__ == '__main__':
@@ -126,6 +143,8 @@ if __name__ == '__main__':
     else:
         env = dict(os.environ, ADMIN_EMAIL=ADMIN['email'], ADMIN_PASSWORD=ADMIN['password'],
                    MOCK_MODE='true', EMAIL_VERIFICATION_REQUIRED='true', SHOPORA_CLOUD='0')
-        for phase in ('seed', 'verify'):
-            subprocess.run([sys.executable, __file__, phase], env=env, check=True)
+        baseline=os.environ.get('SHOPORA_POSTGRES_BASELINE')
+        seed=Path(baseline)/'scripts/test_postgres.py' if baseline else Path(__file__)
+        subprocess.run([sys.executable, str(seed), 'seed'], env=env, check=True)
+        subprocess.run([sys.executable, __file__, 'verify'], env=env, check=True)
         print('PostgreSQL catalogue, OTP, commerce, authorization, Quality Lab and process restart verified.')

@@ -103,4 +103,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://shopora:synthetic-local-only@127.0.0.1:5432/shopora_test
           SHOPORA_POSTGRES_TEST: '1'
-        run: python scripts/test_postgres.py
+        run: |
+          git fetch --depth=1 origin refs/tags/shopora-v2.3-quality-lab-stable
+          mkdir -p "$RUNNER_TEMP/shopora-postgres-baseline"
+          git archive FETCH_HEAD backend scripts/test_postgres.py | tar -x -C "$RUNNER_TEMP/shopora-postgres-baseline"
+          SHOPORA_POSTGRES_BASELINE="$RUNNER_TEMP/shopora-postgres-baseline" python scripts/test_postgres.py
